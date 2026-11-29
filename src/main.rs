@@ -17,6 +17,84 @@ const MIN_CANVAS_FIT_MARGIN: f32 = 4.0;
 const MIN_CHECKER_SCREEN_SIZE: f32 = 1.25;
 const BRUSH_SCROLL_STEP: f32 = 40.0;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum NativeWindowControl {
+    Minimize,
+    Maximized(bool),
+    Close,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_window_control_button(ui: &mut egui::Ui, control: NativeWindowControl) -> egui::Response {
+    let response = ui.add_sized(
+        Vec2::new(30.0, 24.0),
+        egui::Button::new("")
+            .fill(Color32::TRANSPARENT)
+            .stroke(egui::Stroke::NONE),
+    );
+    let center = response.rect.center();
+    let icon_color = ui.visuals().widgets.inactive.fg_stroke.color;
+    if response.hovered() {
+        let fill = match control {
+            NativeWindowControl::Close => Color32::from_rgb(170, 55, 61),
+            _ => Color32::from_rgb(65, 68, 80),
+        };
+        ui.painter().rect_filled(response.rect, 3.0, fill);
+    }
+
+    match control {
+        NativeWindowControl::Minimize => {
+            ui.painter().line_segment(
+                [center + Vec2::new(-4.0, 0.0), center + Vec2::new(4.0, 0.0)],
+                egui::Stroke::new(1.5_f32, icon_color),
+            );
+        }
+        NativeWindowControl::Maximized(false) => {
+            ui.painter().rect_stroke(
+                Rect::from_center_size(center, Vec2::splat(9.0)),
+                0.0,
+                egui::Stroke::new(1.2_f32, icon_color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        NativeWindowControl::Maximized(true) => {
+            let back = Rect::from_center_size(center + Vec2::new(-1.5, 1.5), Vec2::splat(8.0));
+            let front = Rect::from_center_size(center + Vec2::new(1.5, -1.5), Vec2::splat(8.0));
+            ui.painter().rect_stroke(
+                back,
+                0.0,
+                egui::Stroke::new(1.2_f32, icon_color),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().rect_stroke(
+                front,
+                0.0,
+                egui::Stroke::new(1.2_f32, icon_color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        NativeWindowControl::Close => {
+            ui.painter().line_segment(
+                [center + Vec2::new(-3.5, -3.5), center + Vec2::new(3.5, 3.5)],
+                egui::Stroke::new(1.5_f32, icon_color),
+            );
+            ui.painter().line_segment(
+                [center + Vec2::new(3.5, -3.5), center + Vec2::new(-3.5, 3.5)],
+                egui::Stroke::new(1.5_f32, icon_color),
+            );
+        }
+    }
+
+    let tooltip = match control {
+        NativeWindowControl::Minimize => "Minimizar",
+        NativeWindowControl::Maximized(false) => "Maximizar ventana",
+        NativeWindowControl::Maximized(true) => "Restaurar ventana",
+        NativeWindowControl::Close => "Cerrar",
+    };
+    response.on_hover_text(tooltip)
+}
+
 fn canvas_fit_margin(viewport: Vec2) -> f32 {
     CANVAS_FIT_MARGIN.min((viewport.x.min(viewport.y) * 0.04).max(MIN_CANVAS_FIT_MARGIN))
 }
@@ -1118,64 +1196,29 @@ impl PixelEditorApp {
             return;
         }
 
-        #[cfg(target_arch = "wasm32")]
-        {
-            let mut is_open = true;
-            let settings = Arc::clone(&self.settings);
-            egui::Window::new("Ajustes de PixelPro")
-                .id(egui::Id::new("settings-window"))
-                .open(&mut is_open)
-                .default_pos(ctx.available_rect().center() - Vec2::new(280.0, 310.0))
-                .default_size(Vec2::new(560.0, 620.0))
-                .min_size(Vec2::new(400.0, 360.0))
-                .movable(true)
-                .resizable(true)
-                .collapsible(false)
-                .show(ctx, |ui| {
-                    let mut settings = settings.lock().expect("estado de ajustes bloqueado");
-                    let changed = Self::settings_contents(ui, &mut settings);
-                    ctx.set_zoom_factor(settings.applied_ui_scale);
-                    if changed {
-                        ctx.request_repaint();
-                    }
-                });
-            self.settings
-                .lock()
-                .expect("estado de ajustes bloqueado")
-                .show_settings = is_open;
-        }
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let viewport_id = egui::ViewportId::from_hash_of("pixelpro-settings");
-            let settings = Arc::clone(&self.settings);
-            let parent_ctx = ctx.clone();
-            let viewport = egui::ViewportBuilder::default()
-                .with_title("Ajustes de PixelPro")
-                .with_inner_size([560.0, 620.0])
-                .with_min_inner_size([400.0, 360.0])
-                .with_resizable(true);
-            ctx.show_viewport_deferred(viewport_id, viewport, move |ctx, _class| {
+        let mut is_open = true;
+        let settings = Arc::clone(&self.settings);
+        egui::Window::new("Ajustes de PixelPro")
+            .id(egui::Id::new("settings-window"))
+            .open(&mut is_open)
+            .default_pos(ctx.available_rect().center() - Vec2::new(280.0, 310.0))
+            .default_size(Vec2::new(560.0, 620.0))
+            .min_size(Vec2::new(400.0, 360.0))
+            .movable(true)
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
                 let mut settings = settings.lock().expect("estado de ajustes bloqueado");
-                if ctx.input(|input| input.viewport().close_requested()) {
-                    settings.show_settings = false;
-                    return;
-                }
-                if !settings.show_settings {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-                pixelpro_ui::apply_theme(ctx);
-                let changed = egui::CentralPanel::default()
-                    .show(ctx, |ui| Self::settings_contents(ui, &mut settings))
-                    .inner;
+                let changed = Self::settings_contents(ui, &mut settings);
                 ctx.set_zoom_factor(settings.applied_ui_scale);
                 if changed {
                     ctx.request_repaint();
-                    parent_ctx.request_repaint();
                 }
             });
-        }
+        self.settings
+            .lock()
+            .expect("estado de ajustes bloqueado")
+            .show_settings = is_open;
     }
 
     fn paint_brush_cursor(
@@ -2069,6 +2112,21 @@ impl eframe::App for PixelEditorApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let title = ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("PIXELPRO")
+                                    .strong()
+                                    .color(Color32::from_rgb(139, 162, 232)),
+                            )
+                            .sense(Sense::drag()),
+                        );
+                        if title.drag_started() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    }
+                    #[cfg(target_arch = "wasm32")]
                     ui.label(
                         egui::RichText::new("PIXELPRO")
                             .strong()
@@ -2131,6 +2189,13 @@ impl eframe::App for PixelEditorApp {
                         if ui.button("Sepia").clicked() {
                             self.apply_filter(PixelFilter::Sepia, "sepia");
                         }
+                        ui.separator();
+                        if ui.button("Ajustes…").clicked() {
+                            toolbar_settings
+                                .lock()
+                                .expect("estado de ajustes bloqueado")
+                                .show_settings = true;
+                        }
                     });
                     ui.menu_button("Ver", |ui| {
                         let onion_changed = {
@@ -2148,12 +2213,6 @@ impl eframe::App for PixelEditorApp {
                             self.onion_texture = None;
                         }
                     });
-                    if ui.button("Ajustes").clicked() {
-                        toolbar_settings
-                            .lock()
-                            .expect("estado de ajustes bloqueado")
-                            .show_settings = true;
-                    }
                     ui.menu_button("Exportar", |ui| {
                         if ui.button("Proyecto completo (.ppr)…").clicked() {
                             self.export_project_dialog();
@@ -2170,6 +2229,34 @@ impl eframe::App for PixelEditorApp {
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                if native_window_control_button(ui, NativeWindowControl::Close)
+                                    .clicked()
+                                {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                let maximized =
+                                    ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+                                if native_window_control_button(
+                                    ui,
+                                    NativeWindowControl::Maximized(maximized),
+                                )
+                                .clicked()
+                                {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(
+                                        !maximized,
+                                    ));
+                                }
+                                if native_window_control_button(ui, NativeWindowControl::Minimize)
+                                    .clicked()
+                                {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                                }
+                            });
+                        }
                         ui.label(
                             egui::RichText::new(if self.dirty {
                                 "Sin guardar"
@@ -2891,6 +2978,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PixelPro · Editor de pixel art")
+            .with_decorations(false)
             .with_inner_size([1440.0, 920.0])
             .with_min_inner_size([1000.0, 700.0]),
         ..Default::default()
