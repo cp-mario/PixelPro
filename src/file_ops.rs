@@ -121,26 +121,6 @@ impl PixelEditorApp {
         self.pick_browser_file(_ctx, &["png"], BrowserFileAction::ImportPng);
     }
 
-    pub(super) fn import_aseprite_dialog(&mut self, _ctx: &egui::Context) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Aseprite", &["ase", "aseprite"])
-                .pick_file()
-            {
-                self.aseprite_path = path.to_string_lossy().into_owned();
-                self.import_aseprite();
-            }
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        self.pick_browser_file(
-            _ctx,
-            &["ase", "aseprite"],
-            BrowserFileAction::ImportAseprite,
-        );
-    }
-
     pub(super) fn export_png_dialog(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -226,18 +206,6 @@ impl PixelEditorApp {
                 self.status = format!("Imagen importada en la capa activa: {}", self.import_path);
             }
             Err(error) => self.status = format!("Error al importar: {error}"),
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn import_aseprite(&mut self) {
-        match pixelpro_formats::import_aseprite(Path::new(&self.aseprite_path)) {
-            Ok(project) => self.open_document_tab(
-                project,
-                String::new(),
-                format!("Aseprite importado: {}", self.aseprite_path),
-            ),
-            Err(error) => self.status = format!("Error al importar Aseprite: {error}"),
         }
     }
 

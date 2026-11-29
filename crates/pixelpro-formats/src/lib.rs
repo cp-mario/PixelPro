@@ -499,15 +499,7 @@ pub fn load_project(path: &Path) -> Result<PixelProject, String> {
 }
 
 pub fn load_project_from_bytes(bytes: &[u8]) -> Result<PixelProject, String> {
-    match project_binary::load_project_from_bytes(bytes) {
-        Ok(project) => Ok(project),
-        Err(binary_error) if !bytes.starts_with(b"PIXELPP\0") => {
-            let project: PixelProject = serde_json::from_slice(bytes).map_err(|_| binary_error)?;
-            project.validate()?;
-            Ok(project)
-        }
-        Err(error) => Err(error),
-    }
+    project_binary::load_project_from_bytes(bytes)
 }
 
 pub fn import_png(path: &Path) -> Result<PixelBuffer, String> {
@@ -860,32 +852,6 @@ mod tests {
         assert_eq!(restored.pixel(20, 0), Rgba::new(8, 16, 32, 1));
         assert_eq!(restored.pixel(511, 511), Rgba::new(0, 0, 255, 128));
         assert_eq!(restored.pixel(7, 0), Rgba::TRANSPARENT);
-    }
-
-    #[test]
-    fn legacy_json_projects_remain_importable() {
-        let mut project = PixelProject::new(2, 1).unwrap();
-        project.name = "Proyecto anterior".to_owned();
-        project.set_pixel(1, 0, Rgba::new(20, 40, 60, 128));
-        project.audio_cues.push(AudioCue {
-            name: "Audio".to_owned(),
-            path: "audio.wav".to_owned(),
-            audio_data: vec![1, 2, 3, 4],
-            start_frame: 0,
-            enabled: true,
-        });
-        let bytes = serde_json::to_vec(&project).unwrap();
-
-        let restored = load_project_from_bytes(&bytes).unwrap();
-
-        assert_eq!(restored.name, "Proyecto anterior");
-        assert_eq!(restored.pixel(1, 0), Rgba::new(20, 40, 60, 128));
-        assert_eq!(restored.audio_cues[0].audio_data, [1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn incomplete_json_projects_are_rejected() {
-        assert!(load_project_from_bytes(br#"{"width":1}"#).is_err());
     }
 
     #[test]

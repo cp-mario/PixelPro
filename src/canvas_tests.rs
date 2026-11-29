@@ -1,5 +1,31 @@
 use super::*;
 
+fn run_canvas_input_frame(
+    context: &egui::Context,
+    app: &mut PixelEditorApp,
+    events: Vec<egui::Event>,
+) {
+    let _ = context.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
+            events,
+            ..Default::default()
+        },
+        |context| {
+            egui::CentralPanel::default().show(context, |ui| app.canvas_ui(ui, context));
+        },
+    );
+}
+
+fn pointer_button_event(position: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: position,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
 #[test]
 fn switching_drawings_restores_canvas_history_and_dirty_state() {
     let mut app = PixelEditorApp::default();
@@ -28,6 +54,169 @@ fn switching_drawings_restores_canvas_history_and_dirty_state() {
     app.switch_document(1);
     assert_eq!((app.project.width, app.project.height), (16, 8));
     assert_eq!(app.project.pixel(2, 3), Rgba::TRANSPARENT);
+}
+
+#[test]
+fn switching_drawings_preserves_each_canvas_zoom() {
+    let mut app = PixelEditorApp::default();
+    app.documents[0].view_initialized = true;
+    app.zoom = 12.0;
+    app.open_document_tab(
+        PixelProject::new(16, 8).unwrap(),
+        String::new(),
+        "Nuevo dibujo".to_owned(),
+    );
+    app.documents[1].view_initialized = true;
+    app.zoom = 3.5;
+
+    app.switch_document(0);
+    assert_eq!(app.zoom, 12.0);
+    assert!(!app.fit_canvas_requested);
+
+    app.switch_document(1);
+    assert_eq!(app.zoom, 3.5);
+    assert!(!app.fit_canvas_requested);
+}
+
+#[test]
+fn tab_drag_direction_uses_total_pointer_displacement() {
+    let start = Pos2::new(100.0, 100.0);
+
+    assert!(is_horizontal_tab_drag(start, Pos2::new(124.0, 105.0)));
+    assert!(!is_horizontal_tab_drag(start, Pos2::new(105.0, 124.0)));
+}
+
+#[test]
+fn tab_drag_can_reorder_only_horizontally_inside_the_tab_bar() {
+    let area = Rect::from_min_max(Pos2::new(20.0, 80.0), Pos2::new(320.0, 120.0));
+    let start = Pos2::new(60.0, 100.0);
+
+    assert!(can_reorder_tab_drag(start, Pos2::new(100.0, 104.0), area));
+    assert!(!can_reorder_tab_drag(start, Pos2::new(100.0, 125.0), area));
+    assert!(!can_reorder_tab_drag(start, Pos2::new(330.0, 100.0), area));
+}
+
+#[test]
+fn tab_reorder_target_tracks_the_dragged_tab_center() {
+    let tabs = [
+        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 32.0)),
+        Rect::from_min_max(Pos2::new(100.0, 0.0), Pos2::new(200.0, 32.0)),
+        Rect::from_min_max(Pos2::new(200.0, 0.0), Pos2::new(300.0, 32.0)),
+    ];
+
+    assert_eq!(tab_reorder_target(&tabs, 0, 160.0), Some(1));
+    assert_eq!(tab_reorder_target(&tabs, 0, 260.0), Some(2));
+    assert_eq!(tab_reorder_target(&tabs, 2, 140.0), Some(1));
+    assert_eq!(tab_reorder_target(&tabs, 2, 40.0), Some(0));
+    assert_eq!(tab_reorder_target(&tabs, 3, 40.0), None);
+}
+
+#[test]
+fn tab_close_hover_background_is_centered_on_the_close_glyph() {
+    let tab = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 32.0));
+    let hover = tab_close_hover_rect(tab);
+
+    assert_eq!(hover.center(), Pos2::new(88.0, 16.0));
+    assert_eq!(hover.min, Pos2::new(79.0, 3.0));
+    assert_eq!(hover.max, Pos2::new(97.0, 29.0));
+}
+
+#[test]
+fn creating_canvas_replaces_an_untouched_blank_document() {
+    let mut app = PixelEditorApp::default();
+
+    app.create_new_canvas(32, 16);
+
+    assert_eq!(app.documents.len(), 1);
+    assert_eq!(app.active_document, 0);
+    assert_eq!((app.project.width, app.project.height), (32, 16));
+    assert_eq!(
+        (
+            app.documents[0].project.width,
+            app.documents[0].project.height
+        ),
+        (32, 16)
+    );
+}
+
+#[test]
+fn creating_canvas_keeps_a_tab_after_the_current_document_changes() {
+    let mut app = PixelEditorApp::default();
+    app.project.begin_edit(&mut app.history);
+    app.project.set_pixel(1, 1, Rgba::new(240, 40, 30, 255));
+    app.mark_changed();
+
+    app.create_new_canvas(32, 16);
+
+    assert_eq!(app.documents.len(), 2);
+    assert_eq!(app.active_document, 1);
+    assert_eq!((app.project.width, app.project.height), (32, 16));
+    assert!(app.documents[0].dirty);
+}
+
+#[test]
+fn closing_an_unsaved_document_requests_confirmation() {
+    let mut app = PixelEditorApp::default();
+    app.mark_changed();
+    app.open_document_tab(
+        PixelProject::new(16, 8).unwrap(),
+        String::new(),
+        "Nuevo dibujo".to_owned(),
+    );
+
+    app.request_close_document(0);
+
+    assert_eq!(app.pending_close_document, Some(0));
+    assert_eq!(app.documents.len(), 2);
+
+    app.pending_close_document = None;
+    app.mark_changed();
+    app.request_close_document(1);
+
+    assert_eq!(app.pending_close_document, Some(1));
+    assert_eq!(app.documents.len(), 2);
+}
+
+#[test]
+fn reordering_tabs_keeps_the_active_document_and_order() {
+    let mut app = PixelEditorApp::default();
+    app.project.name = "A".to_owned();
+    let mut second = PixelProject::new(16, 8).unwrap();
+    second.name = "B".to_owned();
+    app.open_document_tab(second, String::new(), "Segundo".to_owned());
+    let mut third = PixelProject::new(32, 16).unwrap();
+    third.name = "C".to_owned();
+    app.open_document_tab(third, String::new(), "Tercero".to_owned());
+
+    app.move_document(2, 0);
+
+    assert_eq!(app.active_document, 0);
+    assert_eq!(app.project.name, "C");
+    app.switch_document(1);
+    assert_eq!(app.project.name, "A");
+    app.switch_document(2);
+    assert_eq!(app.project.name, "B");
+
+    app.move_document(0, 2);
+
+    assert_eq!(app.active_document, 1);
+    assert_eq!(app.project.name, "B");
+    app.switch_document(2);
+    assert_eq!(app.project.name, "C");
+}
+
+#[test]
+fn closing_another_clean_tab_keeps_the_active_document() {
+    let mut app = PixelEditorApp::default();
+    let mut second = PixelProject::new(16, 8).unwrap();
+    second.name = "Segundo".to_owned();
+    app.open_document_tab(second, String::new(), "Segundo".to_owned());
+
+    app.request_close_document(0);
+
+    assert_eq!(app.documents.len(), 1);
+    assert_eq!(app.active_document, 0);
+    assert_eq!(app.project.name, "Segundo");
 }
 
 #[test]
@@ -145,6 +334,13 @@ fn pointer_coordinates_can_be_outside_canvas() {
 }
 
 #[test]
+fn canvas_pixel_lookup_rejects_outside_coordinates_without_clamping() {
+    assert_eq!(canvas_pixel_if_inside((-1, 3), 8, 8), None);
+    assert_eq!(canvas_pixel_if_inside((8, 3), 8, 8), None);
+    assert_eq!(canvas_pixel_if_inside((7, 7), 8, 8), Some((7, 7)));
+}
+
+#[test]
 fn brush_stroke_started_outside_canvas_continues_when_entering() {
     let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
     let canvas = Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::splat(100.0));
@@ -165,6 +361,37 @@ fn brush_stroke_started_outside_canvas_continues_when_entering() {
     assert!(should_continue_stroke(Some(Tool::Eraser), true, false));
     assert!(!should_continue_stroke(Some(Tool::Pencil), false, true));
     assert!(!should_continue_stroke(Some(Tool::Line), true, false));
+}
+
+#[test]
+fn fill_click_outside_canvas_does_not_fill_the_nearest_edge() {
+    let context = egui::Context::default();
+    let mut app = PixelEditorApp::default();
+    app.left_tool = Tool::Fill;
+    app.color = Color32::from_rgb(240, 40, 30);
+
+    run_canvas_input_frame(&context, &mut app, Vec::new());
+    let canvas_left = 200.0 - app.project.width as f32 * app.zoom * 0.5;
+    let outside = Pos2::new(canvas_left - 1.0, 200.0);
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(outside),
+            pointer_button_event(outside, true),
+        ],
+    );
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![pointer_button_event(outside, false)],
+    );
+
+    assert_eq!(
+        app.project.pixel(0, app.project.height / 2),
+        Rgba::TRANSPARENT
+    );
+    assert!(!app.dirty);
 }
 
 #[test]
@@ -212,7 +439,7 @@ fn brush_cursor_contrasts_with_the_hovered_pixel_only_at_one_pixel_size() {
 }
 
 #[test]
-fn ctrl_scroll_accumulates_partial_events_into_brush_size_steps() {
+fn alt_scroll_accumulates_partial_events_into_brush_size_steps() {
     assert_eq!(accumulate_brush_scroll(0.0, 10.0), (0, 10.0));
     assert_eq!(accumulate_brush_scroll(10.0, 30.0), (1, 0.0));
     assert_eq!(accumulate_brush_scroll(0.0, -40.0), (-1, 0.0));
@@ -238,7 +465,7 @@ fn ctrl_scroll_accumulates_partial_events_into_brush_size_steps() {
 }
 
 #[test]
-fn ctrl_wheel_reads_modifier_from_the_wheel_event() {
+fn ctrl_wheel_zooms_and_alt_wheel_changes_brush_size() {
     let event = egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(0.0, 120.0),
@@ -247,27 +474,29 @@ fn ctrl_wheel_reads_modifier_from_the_wheel_event() {
     assert_eq!(
         canvas_wheel_input(&[event], false),
         CanvasWheelInput {
-            zoom_delta: 0.0,
-            brush_delta: BRUSH_SCROLL_STEP,
+            zoom_delta: 120.0,
+            brush_delta: 0.0,
+            pan_delta: Vec2::ZERO,
         }
     );
 
-    let event_with_ctrl_state = egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: Vec2::new(0.0, 3.0),
-        modifiers: egui::Modifiers::NONE,
+    let event_with_alt = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, 120.0),
+        modifiers: egui::Modifiers::ALT,
     };
     assert_eq!(
-        canvas_wheel_input(&[event_with_ctrl_state], true),
+        canvas_wheel_input(&[event_with_alt], false),
         CanvasWheelInput {
             zoom_delta: 0.0,
             brush_delta: BRUSH_SCROLL_STEP,
+            pan_delta: Vec2::ZERO,
         }
     );
 }
 
 #[test]
-fn normal_wheel_respects_event_units() {
+fn normal_wheel_pans_and_respects_event_units() {
     let point_event = egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(0.0, 120.0),
@@ -276,8 +505,9 @@ fn normal_wheel_respects_event_units() {
     assert_eq!(
         canvas_wheel_input(&[point_event], false),
         CanvasWheelInput {
-            zoom_delta: 120.0,
+            zoom_delta: 0.0,
             brush_delta: 0.0,
+            pan_delta: Vec2::new(0.0, 120.0),
         }
     );
 
@@ -289,8 +519,9 @@ fn normal_wheel_respects_event_units() {
     assert_eq!(
         canvas_wheel_input(&[line_event], false),
         CanvasWheelInput {
-            zoom_delta: 120.0,
+            zoom_delta: 0.0,
             brush_delta: 0.0,
+            pan_delta: Vec2::new(0.0, 120.0),
         }
     );
 }
@@ -298,6 +529,298 @@ fn normal_wheel_respects_event_units() {
 #[test]
 fn no_wheel_event_produces_no_canvas_wheel_input() {
     assert_eq!(canvas_wheel_input(&[], true), CanvasWheelInput::default());
+}
+
+#[test]
+fn line_with_both_endpoints_outside_canvas_is_clipped_to_canvas_pixels() {
+    let context = egui::Context::default();
+    let mut app = PixelEditorApp::default();
+    app.project = PixelProject::new(16, 16).unwrap();
+    app.documents[0].project = app.project.clone();
+    app.zoom = 10.0;
+    app.fit_canvas_requested = false;
+    app.left_tool = Tool::Line;
+    let start = Pos2::new(100.0, 200.0);
+    let end = Pos2::new(300.0, 200.0);
+
+    run_canvas_input_frame(&context, &mut app, Vec::new());
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(start),
+            pointer_button_event(start, true),
+        ],
+    );
+    assert!(
+        app.stroke_start.is_some(),
+        "outside press did not start a shape stroke"
+    );
+    run_canvas_input_frame(&context, &mut app, vec![egui::Event::PointerMoved(end)]);
+    run_canvas_input_frame(&context, &mut app, vec![pointer_button_event(end, false)]);
+
+    assert_eq!(app.project.pixel(0, 8), Rgba::new(240, 92, 82, 255));
+    assert_eq!(app.project.pixel(15, 8), Rgba::new(240, 92, 82, 255));
+}
+
+#[test]
+fn fill_drag_started_outside_waits_until_pointer_enters_canvas() {
+    let context = egui::Context::default();
+    let mut app = PixelEditorApp::default();
+    app.project = PixelProject::new(16, 16).unwrap();
+    app.documents[0].project = app.project.clone();
+    app.zoom = 10.0;
+    app.fit_canvas_requested = false;
+    app.left_tool = Tool::Fill;
+    let outside = Pos2::new(100.0, 200.0);
+    let inside = Pos2::new(125.0, 205.0);
+
+    run_canvas_input_frame(&context, &mut app, Vec::new());
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(outside),
+            pointer_button_event(outside, true),
+        ],
+    );
+    assert!(
+        app.stroke_start.is_some(),
+        "outside press did not start a fill stroke"
+    );
+    assert_eq!(app.project.pixel(0, 8), Rgba::TRANSPARENT);
+    run_canvas_input_frame(&context, &mut app, vec![egui::Event::PointerMoved(inside)]);
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![pointer_button_event(inside, false)],
+    );
+
+    assert_eq!(app.project.pixel(0, 8), Rgba::new(240, 92, 82, 255));
+    assert_eq!(app.project.pixel(15, 8), Rgba::new(240, 92, 82, 255));
+}
+
+#[test]
+fn wheel_pans_canvas_without_interrupting_a_shape_stroke() {
+    let context = egui::Context::default();
+    let mut app = PixelEditorApp::default();
+    app.project = PixelProject::new(16, 16).unwrap();
+    app.documents[0].project = app.project.clone();
+    app.zoom = 10.0;
+    app.fit_canvas_requested = false;
+    app.left_tool = Tool::Line;
+    let start = Pos2::new(100.0, 200.0);
+    let end = Pos2::new(200.0, 200.0);
+
+    run_canvas_input_frame(&context, &mut app, Vec::new());
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(start),
+            pointer_button_event(start, true),
+        ],
+    );
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(end),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 40.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert_eq!(app.canvas_pan.y, 40.0);
+    run_canvas_input_frame(&context, &mut app, vec![pointer_button_event(end, false)]);
+
+    assert!(
+        app.project.frames[app.project.current_frame].cels[app.project.current_layer]
+            .pixels
+            .iter()
+            .any(|pixel| *pixel == Rgba::new(240, 92, 82, 255))
+    );
+}
+
+#[test]
+fn shape_masks_clip_to_the_canvas_without_moving_the_original_edges() {
+    let outline = rasterized_shape_pixels(
+        Tool::Rectangle,
+        (-2, -1),
+        (3, 3),
+        8,
+        8,
+        1,
+        BrushShape::Square,
+    );
+    assert_eq!(
+        outline,
+        vec![(3, 0), (3, 1), (3, 2), (0, 3), (1, 3), (2, 3), (3, 3)]
+    );
+
+    let ellipse =
+        rasterized_shape_pixels(Tool::Ellipse, (-4, 0), (3, 6), 8, 8, 1, BrushShape::Square);
+    assert_eq!(
+        ellipse,
+        vec![
+            (0, 0),
+            (1, 0),
+            (2, 1),
+            (3, 2),
+            (3, 3),
+            (3, 4),
+            (2, 5),
+            (0, 6),
+            (1, 6),
+        ]
+    );
+    assert!(ellipse.iter().all(|(x, y)| *x < 8 && *y < 8));
+
+    let filled = rasterized_shape_pixels(
+        Tool::FilledRectangle,
+        (-1, -1),
+        (1, 1),
+        8,
+        8,
+        1,
+        BrushShape::Square,
+    );
+    assert_eq!(filled, vec![(0, 0), (1, 0), (0, 1), (1, 1)]);
+}
+
+#[test]
+fn ellipse_outline_stays_one_pixel_thick_as_it_grows() {
+    let ellipse = rasterized_shape_pixels(
+        Tool::Ellipse,
+        (0, 0),
+        (40, 40),
+        41,
+        41,
+        1,
+        BrushShape::Square,
+    );
+
+    assert!(ellipse.contains(&(20, 0)));
+    assert!(!ellipse.contains(&(20, 1)));
+    assert!(!ellipse.contains(&(20, 20)));
+}
+
+#[test]
+fn filled_ellipse_covers_its_interior_and_clips_to_the_canvas() {
+    let pixels = rasterized_shape_pixels(
+        Tool::FilledEllipse,
+        (-2, -2),
+        (4, 4),
+        7,
+        7,
+        1,
+        BrushShape::Square,
+    );
+
+    assert!(pixels.contains(&(2, 2)));
+    assert!(pixels.contains(&(1, 2)));
+    assert!(!pixels.contains(&(4, 4)));
+    assert!(pixels.iter().all(|(x, y)| *x < 7 && *y < 7));
+}
+
+#[test]
+fn filled_ellipse_preview_keeps_its_interior_clear() {
+    let pixels = shape_preview_pixels(
+        Tool::FilledEllipse,
+        (1, 1),
+        (7, 7),
+        9,
+        9,
+        1,
+        BrushShape::Square,
+    );
+    let edges = shape_preview_outline_edges(&pixels);
+
+    assert!(pixels.contains(&(4, 4)));
+    assert!(!edges.iter().any(|(from, to)| {
+        if from.1 == to.1 {
+            from.1 == 4 && from.0.min(to.0) <= 4 && 4 <= from.0.max(to.0)
+        } else {
+            from.0 == 4 && from.1.min(to.1) <= 4 && 4 <= from.1.max(to.1)
+        }
+    }));
+}
+
+#[test]
+fn filled_rectangle_preview_uses_its_full_mask_for_the_outer_outline() {
+    let preview = shape_preview_pixels(
+        Tool::FilledRectangle,
+        (1, 1),
+        (3, 3),
+        5,
+        5,
+        1,
+        BrushShape::Square,
+    );
+
+    assert_eq!(
+        preview,
+        vec![
+            (1, 1),
+            (2, 1),
+            (3, 1),
+            (1, 2),
+            (2, 2),
+            (3, 2),
+            (1, 3),
+            (2, 3),
+            (3, 3),
+        ]
+    );
+}
+
+#[test]
+fn shape_preview_joins_adjacent_pixels_without_drawing_the_shared_edge() {
+    let edges = shape_preview_outline_edges(&[(1, 1), (2, 1)]);
+
+    assert_eq!(
+        edges,
+        vec![
+            ((1, 1), (3, 1)),
+            ((1, 2), (3, 2)),
+            ((1, 1), (1, 2)),
+            ((3, 1), (3, 2)),
+        ]
+    );
+}
+
+#[test]
+fn filled_shape_preview_draws_only_the_outer_perimeter() {
+    let pixels = shape_preview_pixels(
+        Tool::FilledRectangle,
+        (1, 1),
+        (3, 3),
+        5,
+        5,
+        1,
+        BrushShape::Square,
+    );
+    let edges = shape_preview_outline_edges(&pixels);
+
+    assert_eq!(edges.len(), 4);
+    assert!(edges.iter().all(|(from, to)| {
+        (from.0 == 1 && to.0 == 1)
+            || (from.0 == 4 && to.0 == 4)
+            || (from.1 == 1 && to.1 == 1)
+            || (from.1 == 4 && to.1 == 4)
+    }));
+}
+
+#[test]
+fn unfilled_shape_previews_match_the_pixels_the_tools_draw() {
+    for tool in [Tool::Line, Tool::Rectangle, Tool::Ellipse] {
+        let preview = shape_preview_pixels(tool, (1, 1), (5, 4), 8, 8, 1, BrushShape::Square);
+        let drawn = rasterized_shape_pixels(tool, (1, 1), (5, 4), 8, 8, 1, BrushShape::Square);
+
+        assert_eq!(preview, drawn, "preview mismatch for {tool:?}");
+    }
 }
 
 #[test]

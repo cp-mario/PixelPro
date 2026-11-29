@@ -8,4 +8,3 @@ pixelpro-core = { path = "../pixelpro-core" }
 gif = "0.13"
 png = "0.17"
 flate2 = "1"
-serde_json = "1"

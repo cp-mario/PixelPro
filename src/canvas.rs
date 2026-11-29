@@ -1,8 +1,85 @@
 use super::*;
 
+fn shape_preview_color(_tool: Tool) -> Color32 {
+    Color32::WHITE
+}
+
+fn canvas_pixel_rect(
+    canvas: Rect,
+    position: (isize, isize),
+    width: usize,
+    height: usize,
+    scale: f32,
+) -> Rect {
+    Rect::from_min_max(
+        Pos2::new(
+            canvas.left() + position.0 as f32 * scale,
+            canvas.top() + position.1 as f32 * scale,
+        ),
+        Pos2::new(
+            canvas.left() + (position.0 + width as isize) as f32 * scale,
+            canvas.top() + (position.1 + height as isize) as f32 * scale,
+        ),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ToolBase {
+    hover_fill: Color32,
+    hover_outline: Color32,
+}
+
+impl ToolBase {
+    fn for_tool(tool: Tool, brush_size: usize, hovered_color: Option<Rgba>) -> Self {
+        match tool {
+            Tool::Fill => Self {
+                hover_fill: Color32::from_rgba_unmultiplied(181, 197, 255, 45),
+                hover_outline: Color32::WHITE,
+            },
+            Tool::Line
+            | Tool::Rectangle
+            | Tool::FilledRectangle
+            | Tool::Ellipse
+            | Tool::FilledEllipse => Self {
+                hover_fill: Color32::TRANSPARENT,
+                hover_outline: Color32::WHITE,
+            },
+            Tool::Select => Self {
+                hover_fill: Color32::TRANSPARENT,
+                hover_outline: Color32::from_rgb(255, 215, 90),
+            },
+            _ => Self {
+                hover_fill: Color32::TRANSPARENT,
+                hover_outline: brush_preview_outline_color(brush_size, hovered_color),
+            },
+        }
+    }
+
+    fn apply_hover(self, painter: &egui::Painter, bounds: Rect) {
+        painter.rect_filled(bounds, 0.0, self.hover_fill);
+        painter.rect_stroke(
+            bounds,
+            0.0,
+            egui::Stroke::new(1.5_f32, self.hover_outline),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+trait CanvasTool {
+    fn base(&self, brush_size: usize, hovered_color: Option<Rgba>) -> ToolBase;
+}
+
+impl CanvasTool for Tool {
+    fn base(&self, brush_size: usize, hovered_color: Option<Rgba>) -> ToolBase {
+        ToolBase::for_tool(*self, brush_size, hovered_color)
+    }
+}
+
 impl PixelEditorApp {
     fn paint_brush_cursor(
         &self,
+        tool: Tool,
         painter: &egui::Painter,
         canvas: Rect,
         position: (isize, isize),
@@ -10,6 +87,7 @@ impl PixelEditorApp {
         hovered_color: Option<Rgba>,
     ) {
         let brush_size = self.brush_size.max(1);
+        let base = ToolBase::for_tool(tool, brush_size, hovered_color);
         let offset = (brush_size.saturating_sub(1) / 2) as f32;
         let preview_min = canvas.min
             + Vec2::new(
@@ -17,10 +95,7 @@ impl PixelEditorApp {
                 (position.1 as f32 - offset) * scale,
             );
         let preview = Rect::from_min_size(preview_min, Vec2::splat(brush_size as f32 * scale));
-        let stroke = egui::Stroke::new(
-            1.5_f32,
-            brush_preview_outline_color(brush_size, hovered_color),
-        );
+        let stroke = egui::Stroke::new(1.5_f32, base.hover_outline);
         if self.brush_shape == BrushShape::Circle
             && brush_size > 1
             && brush_size <= 64
@@ -71,7 +146,7 @@ impl PixelEditorApp {
                 stroke,
             );
         } else {
-            painter.rect_stroke(preview, 0.0, stroke, egui::StrokeKind::Inside);
+            base.apply_hover(painter, preview);
         }
     }
 
@@ -110,24 +185,25 @@ impl PixelEditorApp {
                 self.pick_color_at(position);
                 false
             }
-            Tool::Tile => {
-                if self.active_tile < self.project.tiles.len() {
-                    self.project.begin_edit(&mut self.history);
-                    let changed = self
-                        .project
-                        .stamp_tile(self.active_tile, position.0, position.1);
-                    if changed {
-                        self.mark_changed();
-                    }
-                    changed
-                } else {
-                    false
-                }
-            }
-            Tool::Line | Tool::Rectangle | Tool::FilledRectangle | Tool::Ellipse | Tool::Select => {
-                false
-            }
+            Tool::Line
+            | Tool::Rectangle
+            | Tool::FilledRectangle
+            | Tool::Ellipse
+            | Tool::FilledEllipse
+            | Tool::Select => false,
         }
+    }
+
+    fn fill_drag_position(&mut self, position: (usize, usize)) -> bool {
+        let color = Rgba(self.color.to_array());
+        if self.project.pixel(position.0, position.1) == color {
+            return false;
+        }
+        if !self.stroke_edit_started {
+            self.project.begin_edit(&mut self.history);
+            self.stroke_edit_started = true;
+        }
+        self.project.fill_at(position.0, position.1, color)
     }
 
     pub(super) fn pick_color_at(&mut self, position: (usize, usize)) {
@@ -143,157 +219,87 @@ impl PixelEditorApp {
         tool: Tool,
         painter: &egui::Painter,
         canvas: Rect,
-        position: (usize, usize),
+        position: (isize, isize),
+        start: Option<(isize, isize)>,
         scale: f32,
-        dragging: bool,
+        hovered_color: Option<Rgba>,
     ) {
-        let pixel_rect = |x: usize, y: usize, width: usize, height: usize| {
-            Rect::from_min_max(
-                Pos2::new(
-                    canvas.left() + x as f32 * scale,
-                    canvas.top() + y as f32 * scale,
-                ),
-                Pos2::new(
-                    canvas.left() + (x + width) as f32 * scale,
-                    canvas.top() + (y + height) as f32 * scale,
-                ),
+        let base = tool.base(1, hovered_color);
+        if start.is_none()
+            && matches!(
+                tool,
+                Tool::Line
+                    | Tool::Rectangle
+                    | Tool::FilledRectangle
+                    | Tool::Ellipse
+                    | Tool::FilledEllipse
             )
-        };
-        let color =
-            Color32::from_rgba_unmultiplied(self.color.r(), self.color.g(), self.color.b(), 190);
-
-        if matches!(tool, Tool::Pencil | Tool::Eraser) {
-            let brush_size = self.brush_size.max(1);
-            let size = brush_size as i128;
-            let offset = (size - 1) / 2;
-            let left = (position.0 as i128 - offset).clamp(0, self.project.width as i128) as usize;
-            let top = (position.1 as i128 - offset).clamp(0, self.project.height as i128) as usize;
-            let right =
-                (position.0 as i128 - offset + size).clamp(0, self.project.width as i128) as usize;
-            let bottom =
-                (position.1 as i128 - offset + size).clamp(0, self.project.height as i128) as usize;
-            let preview = pixel_rect(
-                left,
-                top,
-                right.saturating_sub(left),
-                bottom.saturating_sub(top),
-            );
-            let fill = if tool == Tool::Pencil {
-                Color32::from_rgba_unmultiplied(self.color.r(), self.color.g(), self.color.b(), 80)
-            } else {
-                Color32::from_rgba_unmultiplied(220, 235, 255, 115)
-            };
-            if self.brush_shape == BrushShape::Circle && brush_size > 1 {
-                let radius = preview.width().min(preview.height()) * 0.5;
-                painter.circle_filled(preview.center(), radius, fill);
-                painter.circle_stroke(preview.center(), radius, egui::Stroke::new(1.5_f32, color));
-            } else {
-                painter.rect_filled(preview, 0.0, fill);
-                painter.rect_stroke(
-                    preview,
-                    0.0,
-                    egui::Stroke::new(1.5_f32, color),
-                    egui::StrokeKind::Inside,
-                );
-            }
-        } else if tool == Tool::Tile {
-            let (tile_width, tile_height) = self
-                .project
-                .tiles
-                .get(self.active_tile)
-                .map(|tile| (tile.image.width, tile.image.height))
-                .unwrap_or((1, 1));
-            let preview = pixel_rect(
-                position.0,
-                position.1,
-                tile_width.min(self.project.width - position.0),
-                tile_height.min(self.project.height - position.1),
-            );
-            painter.rect_filled(
-                preview,
-                0.0,
-                Color32::from_rgba_unmultiplied(181, 197, 255, 35),
-            );
-            painter.rect_stroke(
-                preview,
-                0.0,
-                egui::Stroke::new(1.5_f32, Color32::from_rgb(181, 197, 255)),
-                egui::StrokeKind::Inside,
-            );
-        } else {
-            let preview = pixel_rect(position.0, position.1, 1, 1);
-            painter.rect_filled(
-                preview,
-                0.0,
-                Color32::from_rgba_unmultiplied(181, 197, 255, 45),
-            );
-            painter.rect_stroke(
-                preview,
-                0.0,
-                egui::Stroke::new(1.5_f32, Color32::from_rgb(181, 197, 255)),
-                egui::StrokeKind::Inside,
-            );
+        {
+            self.paint_brush_cursor(tool, painter, canvas, position, scale, hovered_color);
+            return;
         }
-
-        if dragging {
-            if let Some(start) = self.stroke_start {
-                let center = |point: (usize, usize)| {
-                    Pos2::new(
-                        canvas.left() + (point.0 as f32 + 0.5) * scale,
-                        canvas.top() + (point.1 as f32 + 0.5) * scale,
-                    )
-                };
-                let left = start.0.min(position.0);
-                let top = start.1.min(position.1);
-                let width = start.0.abs_diff(position.0) + 1;
-                let height = start.1.abs_diff(position.1) + 1;
-                let shape_rect = pixel_rect(left, top, width, height);
-                let stroke = egui::Stroke::new(1.5_f32, color);
-
-                match tool {
-                    Tool::Line => {
-                        painter.line_segment([center(start), center(position)], stroke);
-                    }
-                    Tool::Rectangle | Tool::FilledRectangle => {
-                        if tool == Tool::FilledRectangle {
-                            painter.rect_filled(
-                                shape_rect,
-                                0.0,
-                                Color32::from_rgba_unmultiplied(
-                                    self.color.r(),
-                                    self.color.g(),
-                                    self.color.b(),
-                                    55,
-                                ),
-                            );
-                        }
-                        painter.rect_stroke(shape_rect, 0.0, stroke, egui::StrokeKind::Inside);
-                    }
-                    Tool::Ellipse => {
-                        let center = shape_rect.center();
-                        let radius = shape_rect.size() / 2.0;
-                        let points = (0..=32)
-                            .map(|step| {
-                                let angle = std::f32::consts::TAU * step as f32 / 32.0;
-                                Pos2::new(
-                                    center.x + radius.x * angle.cos(),
-                                    center.y + radius.y * angle.sin(),
-                                )
-                            })
-                            .collect();
-                        painter.add(egui::Shape::line(points, stroke));
-                    }
-                    Tool::Select => {
-                        painter.rect_stroke(
-                            shape_rect,
-                            0.0,
-                            egui::Stroke::new(1.5_f32, Color32::from_rgb(255, 215, 90)),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    _ => {}
+        if tool == Tool::Select {
+            let preview = canvas_pixel_rect(canvas, position, 1, 1, scale);
+            base.apply_hover(painter, preview);
+            if let Some(start) = start {
+                if let Some(region) = clipped_region_from_signed(
+                    start,
+                    position,
+                    self.project.width,
+                    self.project.height,
+                ) {
+                    let selection = canvas_pixel_rect(
+                        canvas,
+                        (region.x as isize, region.y as isize),
+                        region.width,
+                        region.height,
+                        scale,
+                    );
+                    base.apply_hover(painter, selection);
                 }
             }
+        } else if matches!(
+            tool,
+            Tool::Line
+                | Tool::Rectangle
+                | Tool::FilledRectangle
+                | Tool::Ellipse
+                | Tool::FilledEllipse
+        ) {
+            let from = start.unwrap_or(position);
+            let pixels = shape_preview_pixels(
+                tool,
+                from,
+                position,
+                self.project.width,
+                self.project.height,
+                self.brush_size,
+                self.brush_shape,
+            );
+            let color = shape_preview_color(tool);
+            for (from, to) in shape_preview_outline_edges(&pixels) {
+                let from = Pos2::new(
+                    canvas.left() + from.0 as f32 * scale,
+                    canvas.top() + from.1 as f32 * scale,
+                );
+                let to = Pos2::new(
+                    canvas.left() + to.0 as f32 * scale,
+                    canvas.top() + to.1 as f32 * scale,
+                );
+                painter.line_segment([from, to], egui::Stroke::new(1.0_f32, color));
+            }
+        } else if tool == Tool::Fill {
+            let cursor = Rect::from_min_size(
+                Pos2::new(
+                    canvas.left() + position.0 as f32 * scale,
+                    canvas.top() + position.1 as f32 * scale,
+                ),
+                Vec2::splat(scale),
+            );
+            base.apply_hover(painter, cursor);
+        } else {
+            let preview = canvas_pixel_rect(canvas, position, 1, 1, scale);
+            base.apply_hover(painter, preview);
         }
     }
 
@@ -308,6 +314,10 @@ impl PixelEditorApp {
             self.zoom = (fit_width / self.project.width as f32)
                 .min(fit_height / self.project.height as f32)
                 .clamp(MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM);
+            if let Some(document) = self.documents.get_mut(self.active_document) {
+                document.zoom = self.zoom;
+                document.view_initialized = true;
+            }
             self.canvas_pan = Vec2::ZERO;
             self.fit_canvas_requested = false;
         }
@@ -358,6 +368,10 @@ impl PixelEditorApp {
                     accumulate_brush_scroll(self.brush_scroll_remainder, wheel_input.brush_delta);
                 self.brush_scroll_remainder = remainder;
                 self.brush_size = adjust_brush_size_by_steps(self.brush_size, steps);
+            }
+            if wheel_input.pan_delta != Vec2::ZERO {
+                self.canvas_pan += wheel_input.pan_delta;
+                ctx.request_repaint();
             }
             if wheel_input.zoom_delta.abs() > f32::EPSILON {
                 self.brush_scroll_remainder = 0.0;
@@ -515,16 +529,11 @@ impl PixelEditorApp {
                 egui::StrokeKind::Inside,
             );
         }
-        let pixel_at = |position: Pos2| -> Option<(usize, usize)> {
-            if !rect.contains(position) {
-                return None;
-            }
-            Some((
-                (((position.x - rect.left()) / scale) as usize).min(self.project.width - 1),
-                (((position.y - rect.top()) / scale) as usize).min(self.project.height - 1),
-            ))
-        };
-        let pointer_pixel = canvas_pointer.and_then(pixel_at);
+        let canvas_position =
+            canvas_pointer.map(|position| canvas_pixel_from_pointer(position, rect, scale));
+        let pointer_pixel = canvas_position.and_then(|position| {
+            canvas_pixel_if_inside(position, self.project.width, self.project.height)
+        });
         let brush_position = brush_pixel_at_pointer(canvas_pointer, viewport, rect, scale);
         if middle_pressed {
             self.middle_click = canvas_pointer
@@ -563,7 +572,7 @@ impl PixelEditorApp {
             self.middle_click = None;
         }
         if pan_active && primary_down {
-            if let Some(position) = pointer_pixel {
+            if let Some(position) = canvas_position {
                 self.last_pixel = Some(position);
             }
         }
@@ -577,34 +586,32 @@ impl PixelEditorApp {
             egui::PointerButton::Secondary => secondary_down,
             _ => false,
         });
+        let hovered_color = pointer_pixel.map(|(x, y)| {
+            self.project
+                .composite_pixel(self.project.current_frame, x, y)
+        });
         if is_brush_tool(preview_tool) {
             if let Some(position) =
                 canvas_pointer.map(|position| canvas_pixel_from_pointer(position, rect, scale))
             {
-                let hovered_color = pointer_pixel.map(|(x, y)| {
-                    self.project
-                        .composite_pixel(self.project.current_frame, x, y)
-                });
-                self.paint_brush_cursor(&painter, rect, position, scale, hovered_color);
+                self.paint_brush_cursor(
+                    preview_tool,
+                    &painter,
+                    rect,
+                    position,
+                    scale,
+                    hovered_color,
+                );
             }
-        } else if let Some(position) = pointer_pixel {
+        } else if let Some(position) = canvas_position {
             self.paint_tool_preview(
                 preview_tool,
                 &painter,
                 rect,
                 position,
+                stroke_down.then_some(self.stroke_start).flatten(),
                 scale,
-                stroke_down && self.stroke_start.is_some(),
-            );
-            let pixel_rect = Rect::from_min_size(
-                rect.min + Vec2::new(position.0 as f32 * scale, position.1 as f32 * scale),
-                Vec2::splat(scale),
-            );
-            painter.rect_stroke(
-                pixel_rect,
-                0.0,
-                egui::Stroke::new(1.0_f32, Color32::WHITE),
-                egui::StrokeKind::Inside,
+                hovered_color,
             );
         }
         if !pan_active {
@@ -661,16 +668,26 @@ impl PixelEditorApp {
                             self.mark_brush_changed(position, position);
                         }
                     }
-                } else if let Some(position) = pointer_pixel {
+                } else if let Some(position) = canvas_position {
+                    let pixel =
+                        clamp_canvas_pixel(position, self.project.width, self.project.height);
                     self.stroke_button = Some(button);
                     self.stroke_tool = Some(tool);
                     self.stroke_start = Some(position);
                     self.last_pixel = Some(position);
                     self.last_brush_pixel = None;
                     if tool == Tool::Select {
-                        self.selection = Some(Region::new(position.0, position.1, 1, 1));
+                        self.selection = Some(Region::new(pixel.0, pixel.1, 1, 1));
                     }
-                    let changed = self.paint_pixel(tool, position);
+                    self.stroke_edit_started = false;
+                    let changed = if tool == Tool::Fill {
+                        pointer_pixel.is_some_and(|position| self.paint_pixel(tool, position))
+                    } else {
+                        self.paint_pixel(tool, pixel)
+                    };
+                    if tool == Tool::Fill {
+                        self.stroke_edit_started = changed;
+                    }
                     if changed {
                         self.mark_changed();
                     }
@@ -679,7 +696,7 @@ impl PixelEditorApp {
                 self.stroke_tool,
                 stroke_down,
                 self.stroke_button
-                    .is_some_and(|button| response.dragged_by(button)),
+                    .is_some_and(|button| response.dragged_by(button) || canvas_pointer.is_some()),
             ) {
                 let tool = self.stroke_tool.unwrap_or(self.left_tool);
                 if is_brush_tool(tool) {
@@ -710,16 +727,23 @@ impl PixelEditorApp {
                         }
                         self.last_brush_pixel = Some(position);
                     }
-                } else if let Some(position) = pointer_pixel {
+                } else if let Some(position) = canvas_position {
                     match tool {
                         Tool::Select => {
                             if let Some(start) = self.stroke_start {
-                                self.selection = Some(Region::new(
-                                    start.0.min(position.0),
-                                    start.1.min(position.1),
-                                    start.0.abs_diff(position.0) + 1,
-                                    start.1.abs_diff(position.1) + 1,
-                                ));
+                                self.selection = clipped_region_from_signed(
+                                    start,
+                                    position,
+                                    self.project.width,
+                                    self.project.height,
+                                );
+                            }
+                        }
+                        Tool::Fill => {
+                            if let Some(position) = pointer_pixel {
+                                if self.fill_drag_position(position) {
+                                    self.mark_changed();
+                                }
                             }
                         }
                         _ => self.last_pixel = Some(position),
@@ -737,44 +761,40 @@ impl PixelEditorApp {
         });
         if stroke_released {
             if let (Some(start), Some(position)) =
-                (self.stroke_start, pointer_pixel.or(self.last_pixel))
+                (self.stroke_start, canvas_position.or(self.last_pixel))
             {
                 let color = Rgba(self.color.to_array());
                 let tool = self.stroke_tool.unwrap_or(self.left_tool);
                 match tool {
-                    Tool::Line => {
-                        self.project.begin_edit(&mut self.history);
-                        self.project.paint_line_with_shape(
+                    Tool::Line
+                    | Tool::Rectangle
+                    | Tool::FilledRectangle
+                    | Tool::Ellipse
+                    | Tool::FilledEllipse => {
+                        let pixels = rasterized_shape_pixels(
+                            tool,
                             start,
                             position,
-                            color,
+                            self.project.width,
+                            self.project.height,
                             self.brush_size,
                             self.brush_shape,
                         );
-                        self.mark_changed();
-                    }
-                    Tool::Rectangle | Tool::FilledRectangle => {
-                        self.project.begin_edit(&mut self.history);
-                        self.project.draw_rectangle(
-                            start,
-                            position,
-                            color,
-                            tool == Tool::FilledRectangle,
-                        );
-                        self.mark_changed();
-                    }
-                    Tool::Ellipse => {
-                        self.project.begin_edit(&mut self.history);
-                        self.project.draw_ellipse(start, position, color, false);
-                        self.mark_changed();
+                        if !pixels.is_empty() {
+                            self.project.begin_edit(&mut self.history);
+                            for (x, y) in pixels {
+                                self.project.set_pixel(x, y, color);
+                            }
+                            self.mark_changed();
+                        }
                     }
                     Tool::Select => {
-                        self.selection = Some(Region::new(
-                            start.0.min(position.0),
-                            start.1.min(position.1),
-                            start.0.abs_diff(position.0) + 1,
-                            start.1.abs_diff(position.1) + 1,
-                        ));
+                        self.selection = clipped_region_from_signed(
+                            start,
+                            position,
+                            self.project.width,
+                            self.project.height,
+                        );
                     }
                     _ => {}
                 }
@@ -798,5 +818,89 @@ impl PixelEditorApp {
         } else if canvas_pointer.is_some() && settings.crosshair_cursor {
             ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shape_previews_use_white_instead_of_the_drawing_color() {
+        for tool in [
+            Tool::Line,
+            Tool::Rectangle,
+            Tool::FilledRectangle,
+            Tool::Ellipse,
+            Tool::FilledEllipse,
+        ] {
+            assert_eq!(shape_preview_color(tool), Color32::WHITE);
+        }
+    }
+
+    #[test]
+    fn picker_uses_the_pencil_hover_style() {
+        let hovered_color = Some(Rgba::new(20, 40, 60, 255));
+        let pencil_base = Tool::Pencil.base(1, hovered_color);
+
+        assert_eq!(Tool::Picker.base(1, hovered_color), pencil_base);
+    }
+
+    #[test]
+    fn shape_tool_hover_outlines_stay_white_over_any_canvas_color() {
+        let hovered_color = Some(Rgba::new(20, 40, 60, 255));
+
+        for tool in [
+            Tool::Line,
+            Tool::Rectangle,
+            Tool::FilledRectangle,
+            Tool::Ellipse,
+            Tool::FilledEllipse,
+        ] {
+            assert_eq!(tool.base(1, hovered_color).hover_outline, Color32::WHITE);
+        }
+    }
+
+    #[test]
+    fn selection_uses_yellow_hover_before_release() {
+        let selection_base = Tool::Select.base(1, None);
+
+        assert_eq!(selection_base.hover_fill, Color32::TRANSPARENT);
+        assert_eq!(
+            selection_base.hover_outline,
+            Color32::from_rgb(255, 215, 90)
+        );
+    }
+
+    #[test]
+    fn hover_pixel_rect_keeps_the_cursor_position_outside_the_canvas() {
+        let canvas = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(40.0, 40.0));
+
+        assert_eq!(
+            canvas_pixel_rect(canvas, (-2, 3), 1, 1, 4.0),
+            Rect::from_min_max(Pos2::new(2.0, 32.0), Pos2::new(6.0, 36.0))
+        );
+    }
+
+    #[test]
+    fn dragging_fill_reaches_new_regions_and_undoes_as_one_edit() {
+        let mut app = PixelEditorApp::default();
+        let divider = Rgba::new(30, 40, 50, 255);
+        for y in 0..app.project.height {
+            app.project.set_pixel(1, y, divider);
+        }
+        app.color = Color32::from_rgb(240, 40, 30);
+
+        let changed = app.paint_pixel(Tool::Fill, (0, 0));
+        app.stroke_edit_started = changed;
+        assert!(changed);
+        assert!(app.fill_drag_position((2, 0)));
+        assert_eq!(app.project.pixel(0, 0), Rgba::new(240, 40, 30, 255));
+        assert_eq!(app.project.pixel(2, 0), Rgba::new(240, 40, 30, 255));
+
+        assert!(app.project.undo(&mut app.history));
+        assert_eq!(app.project.pixel(0, 0), Rgba::TRANSPARENT);
+        assert_eq!(app.project.pixel(2, 0), Rgba::TRANSPARENT);
+        assert_eq!(app.project.pixel(1, 0), divider);
     }
 }

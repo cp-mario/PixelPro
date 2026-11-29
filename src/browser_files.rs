@@ -4,7 +4,6 @@ use super::*;
 pub(super) enum BrowserFileAction {
     OpenProject,
     ImportPng,
-    ImportAseprite,
 }
 
 pub(super) struct BrowserFile {
@@ -148,24 +147,6 @@ impl PixelEditorApp {
                                 format!("Imagen importada en la capa activa: {}", file.name);
                         }
                         Err(error) => self.status = format!("Error al importar: {error}"),
-                    }
-                }
-                BrowserFileAction::ImportAseprite => {
-                    let name = file
-                        .name
-                        .rsplit_once('.')
-                        .map(|(stem, _)| stem)
-                        .unwrap_or(&file.name);
-                    match pixelpro_formats::import_aseprite_from_bytes(&bytes, name) {
-                        Ok(project) => {
-                            self.aseprite_path = file.name.clone();
-                            self.open_document_tab(
-                                project,
-                                String::new(),
-                                format!("Aseprite importado: {}", file.name),
-                            );
-                        }
-                        Err(error) => self.status = format!("Error al importar Aseprite: {error}"),
                     }
                 }
             }

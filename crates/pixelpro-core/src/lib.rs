@@ -1,8 +1,6 @@
-use serde::{Deserialize, Serialize};
-
 pub const MAX_DIMENSION: usize = 4096;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rgba(pub [u8; 4]);
 
 impl Rgba {
@@ -66,7 +64,7 @@ impl Region {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PixelBuffer {
     pub width: usize,
     pub height: usize,
@@ -100,13 +98,13 @@ pub enum Transform {
     RotateClockwise,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpacityKeyframe {
     pub frame_index: usize,
     pub opacity: u8,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LayerEffect {
     Invert,
     Grayscale,
@@ -116,70 +114,42 @@ pub enum LayerEffect {
     Posterize(u8),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioCue {
     pub name: String,
     pub path: String,
-    #[serde(default, with = "base64_audio", skip_serializing_if = "Vec::is_empty")]
     pub audio_data: Vec<u8>,
     pub start_frame: usize,
-    #[serde(default = "default_true")]
     pub enabled: bool,
 }
 
-mod base64_audio {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S>(bytes: &Vec<u8>, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&STANDARD.encode(bytes))
-    }
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let encoded = String::deserialize(deserializer)?;
-        STANDARD.decode(encoded).map_err(serde::de::Error::custom)
-    }
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Layer {
     pub name: String,
     pub visible: bool,
     pub opacity: u8,
-    #[serde(default)]
     pub opacity_keyframes: Vec<OpacityKeyframe>,
-    #[serde(default)]
     pub effects: Vec<LayerEffect>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Cel {
     pub pixels: Vec<Rgba>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Frame {
     pub cels: Vec<Cel>,
     pub duration_ms: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct Tile {
     pub name: String,
     pub image: PixelBuffer,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct PixelProject {
     pub name: String,
     pub width: usize,
@@ -189,9 +159,7 @@ pub struct PixelProject {
     pub frames: Vec<Frame>,
     pub current_frame: usize,
     pub current_layer: usize,
-    #[serde(default)]
     pub tiles: Vec<Tile>,
-    #[serde(default)]
     pub audio_cues: Vec<AudioCue>,
 }
 

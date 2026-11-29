@@ -26,6 +26,36 @@ const MIN_CHECKER_SCREEN_SIZE: f32 = 1.25;
 const BRUSH_SCROLL_STEP: f32 = 40.0;
 const MIDDLE_CLICK_MAX_DISTANCE: f32 = 4.0;
 
+fn is_horizontal_tab_drag(start: Pos2, current: Pos2) -> bool {
+    let delta = current - start;
+    delta.x.abs() > delta.y.abs()
+}
+
+fn can_reorder_tab_drag(start: Pos2, current: Pos2, area: Rect) -> bool {
+    area.contains(start) && area.contains(current) && is_horizontal_tab_drag(start, current)
+}
+
+fn tab_reorder_target(tab_rects: &[Rect], source: usize, dragged_center_x: f32) -> Option<usize> {
+    if source >= tab_rects.len() {
+        return None;
+    }
+
+    Some(
+        tab_rects
+            .iter()
+            .enumerate()
+            .filter(|(index, rect)| *index != source && rect.center().x < dragged_center_x)
+            .count(),
+    )
+}
+
+fn tab_close_hover_rect(tab_rect: Rect) -> Rect {
+    Rect::from_center_size(
+        Pos2::new(tab_rect.right() - 12.0, tab_rect.center().y),
+        Vec2::new(18.0, (tab_rect.height() - 6.0).max(0.0)),
+    )
+}
+
 #[cfg(target_os = "windows")]
 fn apply_windows_rounded_corners(creation_context: &eframe::CreationContext<'_>) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -177,6 +207,251 @@ fn canvas_interaction_rect(canvas: Rect, viewport: Rect, brush_size: usize, scal
     canvas.expand(brush_reach).intersect(viewport)
 }
 
+fn canvas_pixel_if_inside(
+    position: (isize, isize),
+    width: usize,
+    height: usize,
+) -> Option<(usize, usize)> {
+    (position.0 >= 0
+        && position.1 >= 0
+        && (position.0 as usize) < width
+        && (position.1 as usize) < height)
+        .then_some((position.0 as usize, position.1 as usize))
+}
+
+fn clamp_canvas_pixel(position: (isize, isize), width: usize, height: usize) -> (usize, usize) {
+    (
+        (position.0 as i128).clamp(0, width.saturating_sub(1) as i128) as usize,
+        (position.1 as i128).clamp(0, height.saturating_sub(1) as i128) as usize,
+    )
+}
+
+fn clipped_region_from_signed(
+    from: (isize, isize),
+    to: (isize, isize),
+    width: usize,
+    height: usize,
+) -> Option<Region> {
+    let left = (from.0.min(to.0) as i128).clamp(0, width as i128);
+    let top = (from.1.min(to.1) as i128).clamp(0, height as i128);
+    let right = (from.0.max(to.0) as i128 + 1).clamp(0, width as i128);
+    let bottom = (from.1.max(to.1) as i128 + 1).clamp(0, height as i128);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(Region::new(
+        left as usize,
+        top as usize,
+        (right - left) as usize,
+        (bottom - top) as usize,
+    ))
+}
+
+fn rasterized_shape_pixels(
+    tool: Tool,
+    from: (isize, isize),
+    to: (isize, isize),
+    width: usize,
+    height: usize,
+    brush_size: usize,
+    brush_shape: BrushShape,
+) -> Vec<(usize, usize)> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let mut pixels = Vec::new();
+    match tool {
+        Tool::Line if brush_size > 0 => {
+            let full_canvas_brush_size = width.max(height).saturating_mul(match brush_shape {
+                BrushShape::Square => 2,
+                BrushShape::Circle => 3,
+            });
+            if brush_size >= full_canvas_brush_size
+                && from.0 >= 0
+                && from.1 >= 0
+                && from.0 < width as isize
+                && from.1 < height as isize
+            {
+                return (0..height)
+                    .flat_map(|y| (0..width).map(move |x| (x, y)))
+                    .collect();
+            }
+            let (mut x, mut y) = (from.0 as i128, from.1 as i128);
+            let (end_x, end_y) = (to.0 as i128, to.1 as i128);
+            let dx = (end_x - x).abs();
+            let step_x = if x < end_x { 1 } else { -1 };
+            let dy = -(end_y - y).abs();
+            let step_y = if y < end_y { 1 } else { -1 };
+            let mut error = dx + dy;
+            let size = brush_size as i128;
+            let offset = (size - 1) / 2;
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                let brush_left = x - offset;
+                let brush_top = y - offset;
+                let left = brush_left.clamp(0, width as i128);
+                let top = brush_top.clamp(0, height as i128);
+                let right = (brush_left + size).clamp(0, width as i128);
+                let bottom = (brush_top + size).clamp(0, height as i128);
+                for pixel_y in top..bottom {
+                    for pixel_x in left..right {
+                        if brush_shape_contains_pixel(
+                            (pixel_x - brush_left) as usize,
+                            (pixel_y - brush_top) as usize,
+                            brush_size,
+                            brush_shape,
+                        ) {
+                            let pixel = (pixel_x as usize, pixel_y as usize);
+                            if seen.insert(pixel) {
+                                pixels.push(pixel);
+                            }
+                        }
+                    }
+                }
+                if x == end_x && y == end_y {
+                    break;
+                }
+                let twice_error = 2 * error;
+                if twice_error >= dy {
+                    error += dy;
+                    x += step_x;
+                }
+                if twice_error <= dx {
+                    error += dx;
+                    y += step_y;
+                }
+            }
+        }
+        Tool::Rectangle | Tool::FilledRectangle => {
+            let left = from.0.min(to.0) as i128;
+            let right = from.0.max(to.0) as i128;
+            let top = from.1.min(to.1) as i128;
+            let bottom = from.1.max(to.1) as i128;
+            for pixel_y in top.max(0)..=(bottom.min(height as i128 - 1)) {
+                for pixel_x in left.max(0)..=(right.min(width as i128 - 1)) {
+                    if tool == Tool::FilledRectangle
+                        || pixel_x == left
+                        || pixel_x == right
+                        || pixel_y == top
+                        || pixel_y == bottom
+                    {
+                        pixels.push((pixel_x as usize, pixel_y as usize));
+                    }
+                }
+            }
+        }
+        Tool::Ellipse | Tool::FilledEllipse => {
+            let left = from.0.min(to.0) as i128;
+            let right = from.0.max(to.0) as i128;
+            let top = from.1.min(to.1) as i128;
+            let bottom = from.1.max(to.1) as i128;
+            let center_x = (left as f32 + right as f32) / 2.0;
+            let center_y = (top as f32 + bottom as f32) / 2.0;
+            let radius_x = ((right - left + 1) as f32 / 2.0).max(0.5);
+            let radius_y = ((bottom - top + 1) as f32 / 2.0).max(0.5);
+            let inner_radius_x = (radius_x - 1.0).max(0.0);
+            let inner_radius_y = (radius_y - 1.0).max(0.0);
+            for pixel_y in top.max(0)..=(bottom.min(height as i128 - 1)) {
+                for pixel_x in left.max(0)..=(right.min(width as i128 - 1)) {
+                    let dx = (pixel_x as f32 - center_x) / radius_x;
+                    let dy = (pixel_y as f32 - center_y) / radius_y;
+                    let distance = dx * dx + dy * dy;
+                    let inside_inner_ellipse = inner_radius_x > 0.0
+                        && inner_radius_y > 0.0
+                        && ((pixel_x as f32 - center_x) / inner_radius_x).powi(2)
+                            + ((pixel_y as f32 - center_y) / inner_radius_y).powi(2)
+                            <= 1.0;
+                    if distance <= 1.0 && (tool == Tool::FilledEllipse || !inside_inner_ellipse) {
+                        pixels.push((pixel_x as usize, pixel_y as usize));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    pixels
+}
+
+fn shape_preview_pixels(
+    tool: Tool,
+    from: (isize, isize),
+    to: (isize, isize),
+    width: usize,
+    height: usize,
+    brush_size: usize,
+    brush_shape: BrushShape,
+) -> Vec<(usize, usize)> {
+    rasterized_shape_pixels(tool, from, to, width, height, brush_size, brush_shape)
+}
+
+fn shape_preview_outline_edges(pixels: &[(usize, usize)]) -> Vec<((usize, usize), (usize, usize))> {
+    let occupied: std::collections::HashSet<_> = pixels.iter().copied().collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut horizontal_edges = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+    let mut vertical_edges = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+
+    for &(x, y) in pixels {
+        if !seen.insert((x, y)) {
+            continue;
+        }
+        if y == 0 || !occupied.contains(&(x, y - 1)) {
+            horizontal_edges.entry(y).or_default().push(x);
+        }
+        if !occupied.contains(&(x.saturating_add(1), y)) {
+            vertical_edges
+                .entry(x.saturating_add(1))
+                .or_default()
+                .push(y);
+        }
+        if !occupied.contains(&(x, y.saturating_add(1))) {
+            horizontal_edges
+                .entry(y.saturating_add(1))
+                .or_default()
+                .push(x);
+        }
+        if x == 0 || !occupied.contains(&(x - 1, y)) {
+            vertical_edges.entry(x).or_default().push(y);
+        }
+    }
+
+    let mut edges = Vec::new();
+    for (y, starts) in horizontal_edges {
+        for (start, end) in merge_shape_preview_spans(starts) {
+            edges.push(((start, y), (end, y)));
+        }
+    }
+    for (x, starts) in vertical_edges {
+        for (start, end) in merge_shape_preview_spans(starts) {
+            edges.push(((x, start), (x, end)));
+        }
+    }
+
+    edges
+}
+
+fn merge_shape_preview_spans(mut starts: Vec<usize>) -> Vec<(usize, usize)> {
+    starts.sort_unstable();
+    starts.dedup();
+    let Some(&first) = starts.first() else {
+        return Vec::new();
+    };
+
+    let mut spans = Vec::new();
+    let mut start = first;
+    let mut end = first.saturating_add(1);
+    for next in starts.into_iter().skip(1) {
+        if next == end {
+            end = end.saturating_add(1);
+        } else {
+            spans.push((start, end));
+            start = next;
+            end = next.saturating_add(1);
+        }
+    }
+    spans.push((start, end));
+    spans
+}
+
 fn brush_damage_region(
     from: (isize, isize),
     to: (isize, isize),
@@ -237,6 +512,14 @@ fn is_quick_middle_click(duration: Duration, distance: f32) -> bool {
     duration <= Duration::from_millis(250) && distance <= MIDDLE_CLICK_MAX_DISTANCE
 }
 
+fn normalized_wheel_delta(unit: egui::MouseWheelUnit, delta: f32) -> f32 {
+    match unit {
+        egui::MouseWheelUnit::Point => delta,
+        egui::MouseWheelUnit::Line => delta * BRUSH_SCROLL_STEP,
+        egui::MouseWheelUnit::Page => delta * BRUSH_SCROLL_STEP * 4.0,
+    }
+}
+
 fn normalized_brush_wheel_delta(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
     match unit {
         egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
@@ -253,6 +536,7 @@ fn normalized_brush_wheel_delta(unit: egui::MouseWheelUnit, delta_y: f32) -> f32
 struct CanvasWheelInput {
     zoom_delta: f32,
     brush_delta: f32,
+    pan_delta: Vec2,
 }
 
 fn canvas_wheel_input(events: &[egui::Event], ctrl_down: bool) -> CanvasWheelInput {
@@ -264,17 +548,25 @@ fn canvas_wheel_input(events: &[egui::Event], ctrl_down: bool) -> CanvasWheelInp
             modifiers,
         } = event
         {
-            if delta.y.abs() <= f32::EPSILON {
+            if delta.x.abs() <= f32::EPSILON && delta.y.abs() <= f32::EPSILON {
                 continue;
             }
-            if modifiers.ctrl || ctrl_down {
+            let delta = Vec2::new(
+                normalized_wheel_delta(*unit, delta.x),
+                normalized_wheel_delta(*unit, delta.y),
+            );
+            if modifiers.alt {
                 wheel.brush_delta += normalized_brush_wheel_delta(*unit, delta.y);
-            } else {
-                wheel.zoom_delta += match unit {
-                    egui::MouseWheelUnit::Point => delta.y,
-                    egui::MouseWheelUnit::Line => delta.y * BRUSH_SCROLL_STEP,
-                    egui::MouseWheelUnit::Page => delta.y * BRUSH_SCROLL_STEP * 4.0,
+            } else if modifiers.ctrl || ctrl_down {
+                wheel.zoom_delta += delta.y;
+            } else if modifiers.shift {
+                wheel.pan_delta.x += if delta.x.abs() > f32::EPSILON {
+                    delta.x
+                } else {
+                    delta.y
                 };
+            } else {
+                wheel.pan_delta += delta;
             }
         }
     }
@@ -372,8 +664,8 @@ enum Tool {
     Rectangle,
     FilledRectangle,
     Ellipse,
+    FilledEllipse,
     Select,
-    Tile,
 }
 
 struct MiddleClick {
@@ -388,6 +680,8 @@ struct DrawingDocument {
     history: History,
     project_path: String,
     dirty: bool,
+    zoom: f32,
+    view_initialized: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -470,6 +764,10 @@ struct PixelEditorApp {
     canvas_height: usize,
     show_new_canvas_dialog: bool,
     show_resize_canvas_dialog: bool,
+    pending_close_document: Option<usize>,
+    dragging_document: Option<usize>,
+    drag_start_position: Option<Pos2>,
+    drag_pointer_offset_x: f32,
     project_path: String,
     #[cfg(not(target_arch = "wasm32"))]
     export_path: String,
@@ -481,13 +779,12 @@ struct PixelEditorApp {
     onion_texture: Option<TextureHandle>,
     checkerboard_texture: Option<TextureHandle>,
     checkerboard_colors: Option<(Color32, Color32)>,
-    last_pixel: Option<(usize, usize)>,
+    last_pixel: Option<(isize, isize)>,
     last_brush_pixel: Option<(isize, isize)>,
-    stroke_start: Option<(usize, usize)>,
+    stroke_start: Option<(isize, isize)>,
     selection: Option<Region>,
     clipboard: Option<PixelBuffer>,
     import_path: String,
-    aseprite_path: String,
     audio_path: String,
     effect_choice: usize,
     record_opacity: bool,
@@ -521,6 +818,8 @@ impl Default for PixelEditorApp {
                 history: History::default(),
                 project_path: String::new(),
                 dirty: false,
+                zoom: 8.0,
+                view_initialized: false,
             }],
             active_document: 0,
             left_tool: Tool::Pencil,
@@ -541,6 +840,10 @@ impl Default for PixelEditorApp {
             canvas_height: 64,
             show_new_canvas_dialog: false,
             show_resize_canvas_dialog: false,
+            pending_close_document: None,
+            dragging_document: None,
+            drag_start_position: None,
+            drag_pointer_offset_x: 0.0,
             project_path: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             export_path: String::new(),
@@ -558,7 +861,6 @@ impl Default for PixelEditorApp {
             selection: None,
             clipboard: None,
             import_path: String::new(),
-            aseprite_path: String::new(),
             audio_path: String::new(),
             effect_choice: 0,
             record_opacity: false,
@@ -593,6 +895,7 @@ impl PixelEditorApp {
             std::mem::swap(&mut self.history, &mut previous.history);
             std::mem::swap(&mut self.project_path, &mut previous.project_path);
             std::mem::swap(&mut self.dirty, &mut previous.dirty);
+            previous.zoom = self.zoom;
         }
         {
             let next = &mut self.documents[index];
@@ -600,9 +903,16 @@ impl PixelEditorApp {
             std::mem::swap(&mut self.history, &mut next.history);
             std::mem::swap(&mut self.project_path, &mut next.project_path);
             std::mem::swap(&mut self.dirty, &mut next.dirty);
+            self.zoom = next.zoom;
+            self.fit_canvas_requested = !next.view_initialized;
         }
 
         self.active_document = index;
+        self.reset_document_view();
+        self.status = format!("Dibujo activo: {}", self.project.name);
+    }
+
+    fn reset_document_view(&mut self) {
         self.canvas_width = self.project.width;
         self.canvas_height = self.project.height;
         self.canvas_texture = None;
@@ -616,24 +926,19 @@ impl PixelEditorApp {
         self.last_brush_pixel = None;
         self.stroke_start = None;
         self.canvas_pan = Vec2::ZERO;
-        self.fit_canvas_requested = true;
         self.playing = false;
         self.stop_audio();
-        self.status = format!("Dibujo activo: {}", self.project.name);
     }
 
-    fn open_document_tab(
-        &mut self,
-        project: PixelProject,
-        project_path: String,
-        status: String,
-    ) {
+    fn open_document_tab(&mut self, project: PixelProject, project_path: String, status: String) {
         let index = self.documents.len();
         self.documents.push(DrawingDocument {
             project,
             history: History::default(),
             project_path,
             dirty: false,
+            zoom: 8.0,
+            view_initialized: false,
         });
         self.switch_document(index);
         self.status = status;
@@ -641,12 +946,180 @@ impl PixelEditorApp {
 
     fn create_new_canvas(&mut self, width: usize, height: usize) {
         match PixelProject::new(width, height) {
-            Ok(project) => self.open_document_tab(
-                project,
-                String::new(),
-                format!("Nuevo lienzo de {width} × {height} px"),
-            ),
+            Ok(project) => {
+                let status = format!("Nuevo lienzo de {width} × {height} px");
+                if self.can_replace_active_canvas() {
+                    self.project = project.clone();
+                    self.history = History::default();
+                    self.project_path.clear();
+                    self.dirty = false;
+                    self.documents[self.active_document] = DrawingDocument {
+                        project,
+                        history: History::default(),
+                        project_path: String::new(),
+                        dirty: false,
+                        zoom: 8.0,
+                        view_initialized: false,
+                    };
+                    self.fit_canvas_requested = true;
+                    self.reset_document_view();
+                    self.status = status;
+                } else {
+                    self.open_document_tab(project, String::new(), status);
+                }
+            }
             Err(error) => self.status = error,
+        }
+    }
+
+    fn can_replace_active_canvas(&self) -> bool {
+        if self.documents.len() != 1
+            || self.active_document != 0
+            || self.dirty
+            || !self.project_path.is_empty()
+        {
+            return false;
+        }
+
+        let project = &self.project;
+        let Some(layer) = project.layers.first() else {
+            return false;
+        };
+        let Some(frame) = project.frames.first() else {
+            return false;
+        };
+
+        project.name == "Sin título"
+            && project.fps == 12
+            && project.layers.len() == 1
+            && layer.name == "Capa 1"
+            && layer.visible
+            && layer.opacity == 255
+            && layer.opacity_keyframes.is_empty()
+            && layer.effects.is_empty()
+            && project.frames.len() == 1
+            && frame.cels.len() == 1
+            && frame.duration_ms == 83
+            && frame
+                .cels
+                .iter()
+                .all(|cel| cel.pixels.iter().all(|pixel| *pixel == Rgba::TRANSPARENT))
+            && project.tiles.is_empty()
+            && project.audio_cues.is_empty()
+    }
+
+    fn request_close_document(&mut self, index: usize) {
+        if self.documents.len() <= 1 || index >= self.documents.len() {
+            return;
+        }
+
+        let dirty = if index == self.active_document {
+            self.dirty
+        } else {
+            self.documents[index].dirty
+        };
+        if dirty {
+            self.pending_close_document = Some(index);
+        } else {
+            self.close_document(index);
+        }
+    }
+
+    fn close_document(&mut self, index: usize) {
+        if self.documents.len() <= 1 || index >= self.documents.len() {
+            return;
+        }
+
+        let name = if index == self.active_document {
+            self.project.name.clone()
+        } else {
+            self.documents[index].project.name.clone()
+        };
+        if index == self.active_document {
+            let next_index = if index + 1 < self.documents.len() {
+                index + 1
+            } else {
+                index - 1
+            };
+            self.switch_document(next_index);
+        }
+        self.documents.remove(index);
+        if self.active_document > index {
+            self.active_document -= 1;
+        }
+        self.pending_close_document = None;
+        self.status = format!("Dibujo cerrado: {name}");
+    }
+
+    fn move_document(&mut self, source: usize, target: usize) {
+        if source >= self.documents.len() || target >= self.documents.len() || source == target {
+            return;
+        }
+
+        let document = self.documents.remove(source);
+        self.documents.insert(target, document);
+        if self.active_document == source {
+            self.active_document = target;
+        } else if source < self.active_document && target >= self.active_document {
+            self.active_document -= 1;
+        } else if source > self.active_document && target <= self.active_document {
+            self.active_document += 1;
+        }
+    }
+
+    fn close_confirmation_dialog(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.pending_close_document else {
+            return;
+        };
+        if index >= self.documents.len() {
+            self.pending_close_document = None;
+            return;
+        }
+
+        let name = if index == self.active_document {
+            &self.project.name
+        } else {
+            &self.documents[index].project.name
+        };
+        let mut open = true;
+        let mut save_and_close = false;
+        let mut discard_and_close = false;
+        let mut cancel = false;
+        egui::Window::new("Cambios sin guardar")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(format!("{name} tiene cambios sin guardar."));
+                ui.horizontal(|ui| {
+                    if ui.button("Guardar y cerrar").clicked() {
+                        save_and_close = true;
+                    }
+                    if ui.button("Cerrar sin guardar").clicked() {
+                        discard_and_close = true;
+                    }
+                });
+                if ui.button("Cancelar").clicked() {
+                    cancel = true;
+                }
+            });
+
+        if cancel {
+            open = false;
+        }
+        if save_and_close {
+            if index != self.active_document {
+                self.switch_document(index);
+            }
+            self.save_project(ctx);
+            if !self.dirty {
+                self.close_document(index);
+            }
+        } else if discard_and_close {
+            self.close_document(index);
+        } else if !open {
+            self.pending_close_document = None;
         }
     }
 
@@ -1010,9 +1483,6 @@ impl eframe::App for PixelEditorApp {
                         if ui.button("Importar imagen PNG…").clicked() {
                             self.import_png_dialog(ctx);
                         }
-                        if ui.button("Importar Aseprite…").clicked() {
-                            self.import_aseprite_dialog(ctx);
-                        }
                         if ui.button("Añadir pista WAV…").clicked() {
                             self.add_audio_cue(ctx);
                         }
@@ -1176,8 +1646,10 @@ impl eframe::App for PixelEditorApp {
                 let _ = toolbar_row;
                 if self.documents.len() > 1 {
                     ui.separator();
-                    let mut selected_document = None;
-                    egui::ScrollArea::horizontal()
+                    let mut pressed_document = None;
+                    let mut close_document = None;
+                    let mut tab_rects = Vec::new();
+                    let scroll_output = egui::ScrollArea::horizontal()
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -1188,24 +1660,131 @@ impl eframe::App for PixelEditorApp {
                                         let document = &self.documents[index];
                                         (&document.project, document.dirty)
                                     };
-                                    let title = format!(
-                                        "{} · {} × {}{}",
-                                        project.name,
-                                        project.width,
-                                        project.height,
-                                        if dirty { " •" } else { "" }
-                                    );
-                                    if ui
-                                        .selectable_label(index == self.active_document, title)
-                                        .clicked()
-                                    {
-                                        selected_document = Some(index);
+                                    if self.pending_close_document.is_some() {
+                                        ui.label(format!(
+                                            "{} · {} × {}",
+                                            project.name, project.width, project.height
+                                        ));
+                                        continue;
                                     }
+
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        let text_color =
+                                            ui.visuals().widgets.inactive.fg_stroke.color;
+                                        let mut title = egui::text::LayoutJob::default();
+                                        title.append(
+                                            &project.name,
+                                            0.0,
+                                            egui::TextFormat {
+                                                color: text_color,
+                                                italics: dirty,
+                                                ..Default::default()
+                                            },
+                                        );
+                                        title.append(
+                                            &format!(" · {} × {}", project.width, project.height),
+                                            0.0,
+                                            egui::TextFormat {
+                                                color: text_color,
+                                                ..Default::default()
+                                            },
+                                        );
+                                        title.append(
+                                            "    ×",
+                                            0.0,
+                                            egui::TextFormat {
+                                                color: Color32::from_rgb(190, 193, 205),
+                                                ..Default::default()
+                                            },
+                                        );
+                                        let response = ui.add(
+                                            egui::Button::new(title)
+                                                .selected(index == self.active_document)
+                                                .corner_radius(egui::CornerRadius::same(6))
+                                                .sense(Sense::click_and_drag()),
+                                        );
+                                        let close_hover_rect = tab_close_hover_rect(response.rect);
+                                        let close_rect = close_hover_rect;
+                                        if response
+                                            .hover_pos()
+                                            .is_some_and(|position| close_rect.contains(position))
+                                        {
+                                            ui.painter().rect_filled(
+                                                close_hover_rect,
+                                                egui::CornerRadius::same(4),
+                                                Color32::from_rgba_unmultiplied(89, 101, 145, 90),
+                                            );
+                                        }
+                                        let (primary_pressed, press_origin) = ui.input(|input| {
+                                            (
+                                                input
+                                                    .pointer
+                                                    .button_pressed(egui::PointerButton::Primary),
+                                                input.pointer.press_origin(),
+                                            )
+                                        });
+                                        if primary_pressed
+                                            && press_origin.is_some_and(|origin| {
+                                                response.rect.contains(origin)
+                                            })
+                                        {
+                                            pressed_document = press_origin.map(|origin| {
+                                                (index, origin, response.rect.center().x)
+                                            });
+                                        }
+                                        tab_rects.push(response.rect);
+                                        if response.clicked()
+                                            && response.interact_pointer_pos().is_some_and(
+                                                |position| close_rect.contains(position),
+                                            )
+                                        {
+                                            close_document = Some(index);
+                                        }
+                                        response.on_hover_text("Cerrar dibujo");
+                                    });
                                 }
                             });
                         });
-                    if let Some(index) = selected_document {
+                    let tabs_area = scroll_output.inner_rect;
+                    let (pointer, primary_down) = ui.input(|input| {
+                        (
+                            input.pointer.interact_pos(),
+                            input.pointer.button_down(egui::PointerButton::Primary),
+                        )
+                    });
+                    if let Some((index, start, tab_center_x)) = pressed_document {
                         self.switch_document(index);
+                        self.dragging_document = Some(index);
+                        self.drag_start_position = Some(start);
+                        self.drag_pointer_offset_x = start.x - tab_center_x;
+                    }
+                    if let (Some(source), Some(start), Some(pointer)) =
+                        (self.dragging_document, self.drag_start_position, pointer)
+                    {
+                        let moved = start.distance(pointer) >= 6.0;
+                        if moved && can_reorder_tab_drag(start, pointer, tabs_area) {
+                            if let Some(target) = tab_reorder_target(
+                                &tab_rects,
+                                source,
+                                pointer.x - self.drag_pointer_offset_x,
+                            ) {
+                                if target != source {
+                                    self.move_document(source, target);
+                                    self.dragging_document = Some(target);
+                                }
+                            }
+                        } else if moved {
+                            self.dragging_document = None;
+                            self.drag_start_position = None;
+                        }
+                    }
+                    if !primary_down {
+                        self.dragging_document = None;
+                        self.drag_start_position = None;
+                    }
+                    if let Some(index) = close_document {
+                        self.request_close_document(index);
                     }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1236,7 +1815,7 @@ impl eframe::App for PixelEditorApp {
                         (Tool::Rectangle, "Rectángulo", "R"),
                         (Tool::FilledRectangle, "Rectángulo relleno", ""),
                         (Tool::Ellipse, "Elipse", ""),
-                        (Tool::Tile, "Sello de tile", "T"),
+                        (Tool::FilledEllipse, "Círculo relleno", ""),
                     ] {
                         if let Some(button) = pixelpro_ui::tool_button(
                             ui,
@@ -1510,7 +2089,6 @@ impl eframe::App for PixelEditorApp {
                                         .clicked()
                                     {
                                         self.active_tile = index;
-                                        self.left_tool = Tool::Tile;
                                     }
                                 }
                             });
@@ -1764,6 +2342,7 @@ impl eframe::App for PixelEditorApp {
 
         self.settings_window(ctx);
         self.canvas_dialogs(ctx);
+        self.close_confirmation_dialog(ctx);
     }
 }
 

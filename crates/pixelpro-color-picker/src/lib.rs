@@ -357,22 +357,6 @@ fn paint_tool_icon(painter: &egui::Painter, button: Rect, label: &str, color: Co
         "Elipse" => {
             painter.circle_stroke(center, 8.0, stroke);
         }
-        "Sello de tile" => {
-            let cell = 7.0;
-            for y in 0..2 {
-                for x in 0..2 {
-                    painter.rect_stroke(
-                        Rect::from_min_size(
-                            Pos2::new(icon.left() + x as f32 * cell, icon.top() + y as f32 * cell),
-                            Vec2::splat(cell - 1.0),
-                        ),
-                        0.0,
-                        stroke,
-                        egui::StrokeKind::Inside,
-                    );
-                }
-            }
-        }
         _ => {}
     }
 }
