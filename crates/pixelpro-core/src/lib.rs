@@ -1,178 +1,13 @@
 pub const MAX_DIMENSION: usize = 4096;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Rgba(pub [u8; 4]);
+mod geometry;
+mod history;
+mod model;
+pub use geometry::for_each_line_point;
+pub use history::History;
+pub use model::*;
 
-impl Rgba {
-    pub const TRANSPARENT: Self = Self([0, 0, 0, 0]);
-
-    pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self([r, g, b, a])
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BrushShape {
-    #[default]
-    Square,
-    Circle,
-}
-
-pub fn brush_shape_contains_pixel(x: usize, y: usize, size: usize, shape: BrushShape) -> bool {
-    if size == 0 || x >= size || y >= size {
-        return false;
-    }
-    if shape == BrushShape::Square {
-        return true;
-    }
-
-    let dx = x as f64 * 2.0 - size.saturating_sub(1) as f64;
-    let dy = y as f64 * 2.0 - size.saturating_sub(1) as f64;
-    let radius = (size / 2 * 2) as f64;
-    dx * dx + dy * dy <= radius * radius
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Region {
-    pub x: usize,
-    pub y: usize,
-    pub width: usize,
-    pub height: usize,
-}
-
-impl Region {
-    pub const fn new(x: usize, y: usize, width: usize, height: usize) -> Self {
-        Self {
-            x,
-            y,
-            width,
-            height,
-        }
-    }
-
-    fn fits(self, width: usize, height: usize) -> bool {
-        self.width > 0
-            && self.height > 0
-            && self
-                .x
-                .checked_add(self.width)
-                .is_some_and(|right| right <= width)
-            && self
-                .y
-                .checked_add(self.height)
-                .is_some_and(|bottom| bottom <= height)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PixelBuffer {
-    pub width: usize,
-    pub height: usize,
-    pub pixels: Vec<Rgba>,
-}
-
-impl PixelBuffer {
-    pub fn new(width: usize, height: usize, pixels: Vec<Rgba>) -> Result<Self, String> {
-        if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
-            return Err("Las dimensiones y los píxeles de la imagen no coinciden.".to_owned());
-        }
-        Ok(Self {
-            width,
-            height,
-            pixels,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PixelFilter {
-    Invert,
-    Grayscale,
-    Sepia,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transform {
-    FlipHorizontal,
-    FlipVertical,
-    RotateClockwise,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpacityKeyframe {
-    pub frame_index: usize,
-    pub opacity: u8,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LayerEffect {
-    Invert,
-    Grayscale,
-    Sepia,
-    Brightness(i16),
-    Contrast(i16),
-    Posterize(u8),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AudioCue {
-    pub name: String,
-    pub path: String,
-    pub audio_data: Vec<u8>,
-    pub start_frame: usize,
-    pub enabled: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct Layer {
-    pub name: String,
-    pub visible: bool,
-    pub opacity: u8,
-    pub opacity_keyframes: Vec<OpacityKeyframe>,
-    pub effects: Vec<LayerEffect>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Cel {
-    pub pixels: Vec<Rgba>,
-}
-
-#[derive(Clone, Debug)]
-pub struct Frame {
-    pub cels: Vec<Cel>,
-    pub duration_ms: u32,
-}
-
-#[derive(Clone, Debug)]
-pub struct Tile {
-    pub name: String,
-    pub image: PixelBuffer,
-}
-
-#[derive(Clone, Debug)]
-pub struct PixelProject {
-    pub name: String,
-    pub width: usize,
-    pub height: usize,
-    pub fps: u32,
-    pub layers: Vec<Layer>,
-    pub frames: Vec<Frame>,
-    pub current_frame: usize,
-    pub current_layer: usize,
-    pub tiles: Vec<Tile>,
-    pub audio_cues: Vec<AudioCue>,
-}
-
-#[derive(Clone, Debug)]
-struct Snapshot {
-    project: PixelProject,
-}
-
-#[derive(Default)]
-pub struct History {
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
-}
+use std::sync::Arc;
 
 impl PixelProject {
     pub fn new(width: usize, height: usize) -> Result<Self, String> {
@@ -196,7 +31,7 @@ impl PixelProject {
             }],
             frames: vec![Frame {
                 cels: vec![Cel {
-                    pixels: vec![Rgba::TRANSPARENT; pixel_count],
+                    pixels: Arc::new(vec![Rgba::TRANSPARENT; pixel_count]),
                 }],
                 duration_ms: 83,
             }],
@@ -228,7 +63,7 @@ impl PixelProject {
                     pixels[new_row..new_row + copied_width]
                         .copy_from_slice(&cel.pixels[old_row..old_row + copied_width]);
                 }
-                cel.pixels = pixels;
+                cel.pixels = Arc::new(pixels);
             }
         }
         self.width = width;
@@ -295,35 +130,6 @@ impl PixelProject {
         Ok(())
     }
 
-    pub fn begin_edit(&mut self, history: &mut History) {
-        history.undo.push(Snapshot {
-            project: self.clone(),
-        });
-        history.redo.clear();
-    }
-
-    pub fn undo(&mut self, history: &mut History) -> bool {
-        let Some(previous) = history.undo.pop() else {
-            return false;
-        };
-        history.redo.push(Snapshot {
-            project: self.clone(),
-        });
-        *self = previous.project;
-        true
-    }
-
-    pub fn redo(&mut self, history: &mut History) -> bool {
-        let Some(next) = history.redo.pop() else {
-            return false;
-        };
-        history.undo.push(Snapshot {
-            project: self.clone(),
-        });
-        *self = next.project;
-        true
-    }
-
     pub fn pixel(&self, x: usize, y: usize) -> Rgba {
         self.pixel_in(self.current_frame, self.current_layer, x, y)
     }
@@ -345,7 +151,8 @@ impl PixelProject {
             return false;
         }
         let index = y * self.width + x;
-        self.frames[self.current_frame].cels[self.current_layer].pixels[index] = color;
+        Arc::make_mut(&mut self.frames[self.current_frame].cels[self.current_layer].pixels)
+            [index] = color;
         true
     }
 
@@ -383,33 +190,17 @@ impl PixelProject {
             && to.1 < self.height
             && brush_size >= full_canvas_brush_size
         {
-            self.frames[self.current_frame].cels[self.current_layer]
-                .pixels
+            Arc::make_mut(&mut self.frames[self.current_frame].cels[self.current_layer].pixels)
                 .fill(color);
             return;
         }
-        let (mut x0, mut y0) = (from.0 as isize, from.1 as isize);
-        let (x1, y1) = (to.0 as isize, to.1 as isize);
-        let dx = (x1 - x0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let dy = -(y1 - y0).abs();
-        let sy = if y0 < y1 { 1 } else { -1 };
-        let mut error = dx + dy;
-        loop {
-            self.paint_brush(x0 as i128, y0 as i128, color, brush_size, brush_shape);
-            if x0 == x1 && y0 == y1 {
-                break;
-            }
-            let twice_error = 2 * error;
-            if twice_error >= dy {
-                error += dy;
-                x0 += sx;
-            }
-            if twice_error <= dx {
-                error += dx;
-                y0 += sy;
-            }
-        }
+        for_each_line_point(
+            (from.0 as isize, from.1 as isize),
+            (to.0 as isize, to.1 as isize),
+            |x, y| {
+                self.paint_brush(x, y, color, brush_size, brush_shape);
+            },
+        );
     }
 
     pub fn paint_line_signed(
@@ -446,35 +237,15 @@ impl PixelProject {
             && from.0 < self.width as isize
             && from.1 < self.height as isize
         {
-            self.frames[self.current_frame].cels[self.current_layer]
-                .pixels
+            Arc::make_mut(&mut self.frames[self.current_frame].cels[self.current_layer].pixels)
                 .fill(color);
             return true;
         }
 
-        let (mut x0, mut y0) = (from.0 as i128, from.1 as i128);
-        let (x1, y1) = (to.0 as i128, to.1 as i128);
-        let dx = (x1 - x0).abs();
-        let sx = if x0 < x1 { 1 } else { -1 };
-        let dy = -(y1 - y0).abs();
-        let sy = if y0 < y1 { 1 } else { -1 };
-        let mut error = dx + dy;
         let mut painted = false;
-        loop {
-            painted |= self.paint_brush(x0, y0, color, brush_size, brush_shape);
-            if x0 == x1 && y0 == y1 {
-                break;
-            }
-            let twice_error = 2 * error;
-            if twice_error >= dy {
-                error += dy;
-                x0 += sx;
-            }
-            if twice_error <= dx {
-                error += dx;
-                y0 += sy;
-            }
-        }
+        for_each_line_point(from, to, |x, y| {
+            painted |= self.paint_brush(x, y, color, brush_size, brush_shape);
+        });
         painted
     }
 
@@ -500,6 +271,8 @@ impl PixelProject {
         if left == right || top == bottom {
             return false;
         }
+        let pixels =
+            Arc::make_mut(&mut self.frames[self.current_frame].cels[self.current_layer].pixels);
         for py in top..bottom {
             for px in left..right {
                 let local_x = (px as i128 - brush_left) as usize;
@@ -508,7 +281,7 @@ impl PixelProject {
                     continue;
                 }
                 let index = py * self.width + px;
-                self.frames[self.current_frame].cels[self.current_layer].pixels[index] = color;
+                pixels[index] = color;
             }
         }
         true
@@ -566,7 +339,8 @@ impl PixelProject {
             return false;
         }
         let start_index = y * self.width + x;
-        let pixels = &mut self.frames[self.current_frame].cels[self.current_layer].pixels;
+        let pixels =
+            Arc::make_mut(&mut self.frames[self.current_frame].cels[self.current_layer].pixels);
         let target = pixels[start_index];
         if target == color {
             return false;
@@ -877,7 +651,7 @@ impl PixelProject {
         });
         for frame in &mut self.frames {
             frame.cels.push(Cel {
-                pixels: vec![Rgba::TRANSPARENT; self.width * self.height],
+                pixels: Arc::new(vec![Rgba::TRANSPARENT; self.width * self.height]),
             });
         }
         self.current_layer = self.layers.len() - 1;
@@ -987,7 +761,7 @@ impl PixelProject {
             if !layer.visible || opacity == 0 {
                 continue;
             }
-            for (dst, source) in output.iter_mut().zip(&cel.pixels) {
+            for (dst, source) in output.iter_mut().zip(cel.pixels.iter()) {
                 let src = Self::apply_layer_effects(*source, &layer.effects);
                 *dst = Self::composite_over(*dst, src, opacity);
             }
@@ -1082,6 +856,49 @@ mod tests {
         assert_eq!(project.pixel(3, 2), Rgba::TRANSPARENT);
         assert!(project.redo(&mut history));
         assert_eq!(project.pixel(3, 2), Rgba::new(240, 40, 30, 255));
+    }
+
+    #[test]
+    fn snapshots_share_cel_pixels_until_the_cel_is_edited() {
+        use std::sync::Arc;
+
+        let mut project = PixelProject::new(8, 8).unwrap();
+        let mut history = History::default();
+        let original_pixels = project.frames[0].cels[0].pixels.clone();
+
+        project.begin_edit(&mut history);
+        assert!(Arc::ptr_eq(
+            &original_pixels,
+            &project.frames[0].cels[0].pixels
+        ));
+
+        let color = Rgba::new(240, 40, 30, 255);
+        project.set_pixel(1, 1, color);
+        assert!(!Arc::ptr_eq(
+            &original_pixels,
+            &project.frames[0].cels[0].pixels
+        ));
+        assert_eq!(original_pixels[9], Rgba::TRANSPARENT);
+        assert!(project.undo(&mut history));
+        assert_eq!(project.pixel(1, 1), Rgba::TRANSPARENT);
+        assert!(Arc::ptr_eq(
+            &original_pixels,
+            &project.frames[0].cels[0].pixels
+        ));
+        assert!(project.redo(&mut history));
+        assert_eq!(project.pixel(1, 1), color);
+    }
+
+    #[test]
+    fn history_retains_at_most_sixty_four_snapshots() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        let mut history = History::default();
+
+        for _ in 0..65 {
+            project.begin_edit(&mut history);
+        }
+
+        assert!(history.undo_len() <= 64);
     }
 
     #[test]
@@ -1297,7 +1114,7 @@ mod tests {
     fn rejects_invalid_dimensions_and_project_shapes() {
         assert!(PixelProject::new(0, 16).is_err());
         let mut project = PixelProject::new(2, 2).unwrap();
-        project.frames[0].cels[0].pixels.pop();
+        Arc::make_mut(&mut project.frames[0].cels[0].pixels).pop();
         assert!(project.validate().is_err());
         assert!(PixelBuffer::new(2, 2, vec![Rgba::TRANSPARENT]).is_err());
     }

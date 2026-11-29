@@ -2,8 +2,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, TextureHandle, TextureOptio
 #[cfg(not(target_arch = "wasm32"))]
 use pixelpro_core::AudioCue;
 use pixelpro_core::{
-    brush_shape_contains_pixel, BrushShape, History, LayerEffect, PixelBuffer, PixelFilter,
-    PixelProject, Region, Rgba, Transform,
+    brush_shape_contains_pixel, for_each_line_point, BrushShape, History, LayerEffect, PixelBuffer,
+    PixelFilter, PixelProject, Region, Rgba, Transform,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -264,17 +264,10 @@ fn rasterized_shape_pixels_with_thickness(
                     .flat_map(|y| (0..width).map(move |x| (x, y)))
                     .collect();
             }
-            let (mut x, mut y) = (from.0 as i128, from.1 as i128);
-            let (end_x, end_y) = (to.0 as i128, to.1 as i128);
-            let dx = (end_x - x).abs();
-            let step_x = if x < end_x { 1 } else { -1 };
-            let dy = -(end_y - y).abs();
-            let step_y = if y < end_y { 1 } else { -1 };
-            let mut error = dx + dy;
             let size = brush_size as i128;
             let offset = (size - 1) / 2;
             let mut seen = std::collections::HashSet::new();
-            loop {
+            for_each_line_point(from, to, |x, y| {
                 let brush_left = x - offset;
                 let brush_top = y - offset;
                 let left = brush_left.clamp(0, width as i128);
@@ -296,19 +289,7 @@ fn rasterized_shape_pixels_with_thickness(
                         }
                     }
                 }
-                if x == end_x && y == end_y {
-                    break;
-                }
-                let twice_error = 2 * error;
-                if twice_error >= dy {
-                    error += dy;
-                    x += step_x;
-                }
-                if twice_error <= dx {
-                    error += dx;
-                    y += step_y;
-                }
-            }
+            });
         }
         Tool::Rectangle | Tool::FilledRectangle => {
             let left = from.0.min(to.0) as i128;

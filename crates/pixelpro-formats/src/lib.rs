@@ -440,7 +440,7 @@ pub fn import_aseprite_from_bytes(bytes: &[u8], name: &str) -> Result<PixelProje
         let mut frame = Frame {
             cels: (0..project.layers.len())
                 .map(|_| Cel {
-                    pixels: vec![Rgba::TRANSPARENT; width * height],
+                    pixels: std::sync::Arc::new(vec![Rgba::TRANSPARENT; width * height]),
                 })
                 .collect(),
             duration_ms: *duration_ms,
@@ -466,7 +466,8 @@ pub fn import_aseprite_from_bytes(bytes: &[u8], name: &str) -> Result<PixelProje
                         {
                             let mut pixel = pixels[cy * cel_width + cx];
                             pixel.0[3] = (pixel.0[3] as u16 * opacity as u16 / 255) as u8;
-                            cel.pixels[target_y as usize * width + target_x as usize] = pixel;
+                            std::sync::Arc::make_mut(&mut cel.pixels)
+                                [target_y as usize * width + target_x as usize] = pixel;
                         }
                     }
                 }
@@ -842,7 +843,8 @@ mod tests {
         project.set_pixel(0, 0, Rgba::new(255, 0, 0, 255));
         project.set_pixel(20, 0, Rgba::new(8, 16, 32, 1));
         project.set_pixel(511, 511, Rgba::new(0, 0, 255, 128));
-        project.frames[0].cels[0].pixels[7] = Rgba::new(12, 34, 56, 0);
+        std::sync::Arc::make_mut(&mut project.frames[0].cels[0].pixels)[7] =
+            Rgba::new(12, 34, 56, 0);
 
         let bytes = save_project_to_bytes(&project).unwrap();
         let restored = load_project_from_bytes(&bytes).unwrap();

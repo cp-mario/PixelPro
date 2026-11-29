@@ -235,7 +235,7 @@ fn read_project(reader: &mut ProjectReader<'_>) -> Result<PixelProject, String> 
         let mut cels = Vec::with_capacity(layer_count);
         for _ in 0..layer_count {
             cels.push(Cel {
-                pixels: reader.read_sparse_pixels(pixel_count)?,
+                pixels: std::sync::Arc::new(reader.read_sparse_pixels(pixel_count)?),
             });
         }
         frames.push(Frame { cels, duration_ms });
