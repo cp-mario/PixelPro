@@ -136,6 +136,41 @@ fn canvas_interaction_rect(canvas: Rect, viewport: Rect, brush_size: usize, scal
     canvas.expand(brush_reach).intersect(viewport)
 }
 
+fn brush_damage_region(
+    from: (isize, isize),
+    to: (isize, isize),
+    brush_size: usize,
+    canvas_width: usize,
+    canvas_height: usize,
+) -> Option<Region> {
+    if brush_size == 0 {
+        return None;
+    }
+    let size = brush_size as i128;
+    let offset = (size - 1) / 2;
+    let left = (from.0.min(to.0) as i128 - offset).clamp(0, canvas_width as i128);
+    let top = (from.1.min(to.1) as i128 - offset).clamp(0, canvas_height as i128);
+    let right = (from.0.max(to.0) as i128 - offset + size).clamp(0, canvas_width as i128);
+    let bottom = (from.1.max(to.1) as i128 - offset + size).clamp(0, canvas_height as i128);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(Region::new(
+        left as usize,
+        top as usize,
+        (right - left) as usize,
+        (bottom - top) as usize,
+    ))
+}
+
+fn merge_regions(first: Region, second: Region) -> Region {
+    let left = first.x.min(second.x);
+    let top = first.y.min(second.y);
+    let right = (first.x + first.width).max(second.x + second.width);
+    let bottom = (first.y + first.height).max(second.y + second.height);
+    Region::new(left, top, right - left, bottom - top)
+}
+
 fn is_brush_tool(tool: Tool) -> bool {
     matches!(tool, Tool::Pencil | Tool::Eraser)
 }
@@ -263,6 +298,21 @@ fn checkerboard_average(light: Color32, dark: Color32) -> Color32 {
     )
 }
 
+fn checkerboard_image(light: Color32, dark: Color32) -> egui::ColorImage {
+    egui::ColorImage {
+        size: [2, 2],
+        pixels: vec![light, dark, dark, light],
+    }
+}
+
+fn checkerboard_uv(canvas: Rect, checker_size: usize) -> Rect {
+    let cycle_size = checker_size.max(1).saturating_mul(2) as f32;
+    Rect::from_min_max(
+        Pos2::ZERO,
+        Pos2::new(canvas.width() / cycle_size, canvas.height() / cycle_size),
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tool {
     Pencil,
@@ -373,7 +423,11 @@ struct PixelEditorApp {
     status: String,
     dirty: bool,
     canvas_texture: Option<TextureHandle>,
+    canvas_texture_dirty: bool,
+    canvas_texture_dirty_region: Option<Region>,
     onion_texture: Option<TextureHandle>,
+    checkerboard_texture: Option<TextureHandle>,
+    checkerboard_colors: Option<(Color32, Color32)>,
     last_pixel: Option<(usize, usize)>,
     last_brush_pixel: Option<(isize, isize)>,
     stroke_start: Option<(usize, usize)>,
@@ -429,7 +483,11 @@ impl Default for PixelEditorApp {
             status: "Listo · 64 × 64 px".to_owned(),
             dirty: false,
             canvas_texture: None,
+            canvas_texture_dirty: false,
+            canvas_texture_dirty_region: None,
             onion_texture: None,
+            checkerboard_texture: None,
+            checkerboard_colors: None,
             last_pixel: None,
             last_brush_pixel: None,
             stroke_start: None,
@@ -654,8 +712,31 @@ impl PixelEditorApp {
 
     fn mark_changed(&mut self) {
         self.dirty = true;
-        self.canvas_texture = None;
+        self.canvas_texture_dirty = true;
+        self.canvas_texture_dirty_region = None;
         self.onion_texture = None;
+    }
+
+    fn mark_brush_changed(&mut self, from: (isize, isize), to: (isize, isize)) {
+        self.dirty = true;
+        let Some(region) = brush_damage_region(
+            from,
+            to,
+            self.brush_size,
+            self.project.width,
+            self.project.height,
+        ) else {
+            self.canvas_texture_dirty = true;
+            self.canvas_texture_dirty_region = None;
+            return;
+        };
+
+        if !self.canvas_texture_dirty {
+            self.canvas_texture_dirty = true;
+            self.canvas_texture_dirty_region = Some(region);
+        } else if let Some(dirty_region) = self.canvas_texture_dirty_region {
+            self.canvas_texture_dirty_region = Some(merge_regions(dirty_region, region));
+        }
     }
 
     fn save_project(&mut self, ctx: &egui::Context) {
@@ -1040,34 +1121,95 @@ impl PixelEditorApp {
         } else {
             self.project.current_frame - 1
         };
-        let mut pixels = self.project.composite(previous);
-        for pixel in &mut pixels {
-            if pixel.0[3] > 0 {
-                pixel.0[0] = settings.onion_color.r();
-                pixel.0[1] = settings.onion_color.g();
-                pixel.0[2] = settings.onion_color.b();
-                pixel.0[3] = settings.onion_opacity;
-            }
-        }
-        let rgba: Vec<u8> = pixels.into_iter().flat_map(|pixel| pixel.0).collect();
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [self.project.width, self.project.height],
-            &rgba,
-        );
+        let pixels = self
+            .project
+            .composite(previous)
+            .into_iter()
+            .map(|mut pixel| {
+                if pixel.0[3] > 0 {
+                    pixel.0[0] = settings.onion_color.r();
+                    pixel.0[1] = settings.onion_color.g();
+                    pixel.0[2] = settings.onion_color.b();
+                    pixel.0[3] = settings.onion_opacity;
+                }
+                Color32::from_rgba_unmultiplied(pixel.0[0], pixel.0[1], pixel.0[2], pixel.0[3])
+            })
+            .collect();
+        let image = egui::ColorImage {
+            size: [self.project.width, self.project.height],
+            pixels,
+        };
         self.onion_texture =
             Some(ctx.load_texture("pixel-art-onion", image, TextureOptions::NEAREST));
     }
 
+    fn checkerboard_texture(
+        &mut self,
+        ctx: &egui::Context,
+        light: Color32,
+        dark: Color32,
+    ) -> &TextureHandle {
+        if self.checkerboard_colors != Some((light, dark)) {
+            self.checkerboard_texture = Some(ctx.load_texture(
+                "pixel-art-checkerboard",
+                checkerboard_image(light, dark),
+                TextureOptions::NEAREST_REPEAT,
+            ));
+            self.checkerboard_colors = Some((light, dark));
+        }
+        self.checkerboard_texture
+            .as_ref()
+            .expect("el damero se acaba de crear")
+    }
+
+    fn canvas_color_image(&self, region: Region) -> egui::ColorImage {
+        let pixels = self
+            .project
+            .composite_region(self.project.current_frame, region)
+            .into_iter()
+            .map(|pixel| {
+                Color32::from_rgba_unmultiplied(pixel.0[0], pixel.0[1], pixel.0[2], pixel.0[3])
+            })
+            .collect();
+        egui::ColorImage {
+            size: [region.width, region.height],
+            pixels,
+        }
+    }
+
     fn canvas_texture(&mut self, ctx: &egui::Context) -> &TextureHandle {
         if self.canvas_texture.is_none() {
-            let pixels = self.project.composite(self.project.current_frame);
-            let rgba: Vec<u8> = pixels.into_iter().flat_map(|pixel| pixel.0).collect();
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [self.project.width, self.project.height],
-                &rgba,
-            );
+            let image =
+                self.canvas_color_image(Region::new(0, 0, self.project.width, self.project.height));
             self.canvas_texture =
                 Some(ctx.load_texture("pixel-art-canvas", image, TextureOptions::NEAREST));
+            self.canvas_texture_dirty = false;
+            self.canvas_texture_dirty_region = None;
+        } else if self.canvas_texture_dirty {
+            let full_region = Region::new(0, 0, self.project.width, self.project.height);
+            let region = self
+                .canvas_texture_dirty_region
+                .filter(|region| {
+                    region
+                        .x
+                        .checked_add(region.width)
+                        .is_some_and(|right| right <= self.project.width)
+                        && region
+                            .y
+                            .checked_add(region.height)
+                            .is_some_and(|bottom| bottom <= self.project.height)
+                })
+                .unwrap_or(full_region);
+            let image = self.canvas_color_image(region);
+            if let Some(texture) = self.canvas_texture.as_mut() {
+                if region == full_region {
+                    texture.set(image, TextureOptions::NEAREST);
+                } else {
+                    texture.set_partial([region.x, region.y], image, TextureOptions::NEAREST);
+                }
+            }
+            self.canvas_texture_dirty = false;
+            self.canvas_texture_dirty_region = None;
         }
         self.canvas_texture
             .as_ref()
@@ -1649,23 +1791,14 @@ impl PixelEditorApp {
                     checkerboard_average(settings.checker_light, settings.checker_dark),
                 );
             } else {
-                for y in (0..self.project.height).step_by(checker_size) {
-                    for x in (0..self.project.width).step_by(checker_size) {
-                        let checker = Rect::from_min_size(
-                            rect.min + Vec2::new(x as f32 * scale, y as f32 * scale),
-                            Vec2::new(
-                                checker_size.min(self.project.width - x) as f32 * scale,
-                                checker_size.min(self.project.height - y) as f32 * scale,
-                            ),
-                        );
-                        let color = if (x / checker_size + y / checker_size).is_multiple_of(2) {
-                            settings.checker_light
-                        } else {
-                            settings.checker_dark
-                        };
-                        painter.rect_filled(checker, 0.0, color);
-                    }
-                }
+                let texture =
+                    self.checkerboard_texture(ctx, settings.checker_light, settings.checker_dark);
+                painter.image(
+                    texture.id(),
+                    rect,
+                    checkerboard_uv(rect, checker_size),
+                    Color32::WHITE,
+                );
             }
         }
 
@@ -1844,7 +1977,7 @@ impl PixelEditorApp {
                                 self.brush_shape,
                             )
                         {
-                            self.mark_changed();
+                            self.mark_brush_changed(position, position);
                         }
                     }
                 } else if let Some(position) = pointer_pixel {
@@ -1892,7 +2025,7 @@ impl PixelEditorApp {
                                 self.brush_shape,
                             )
                         {
-                            self.mark_changed();
+                            self.mark_brush_changed(last, position);
                         }
                         self.last_brush_pixel = Some(position);
                     }
@@ -2303,13 +2436,13 @@ impl eframe::App for PixelEditorApp {
                     ui.label(egui::RichText::new("LIENZO").small().strong().weak());
                     ui.add(
                         egui::DragValue::new(&mut self.canvas_width)
-                            .range(1..=512)
+                            .range(1..=pixelpro_core::MAX_DIMENSION)
                             .prefix("W "),
                     );
                     ui.label("×");
                     ui.add(
                         egui::DragValue::new(&mut self.canvas_height)
-                            .range(1..=512)
+                            .range(1..=pixelpro_core::MAX_DIMENSION)
                             .prefix("H "),
                     );
                     if ui.small_button("Nuevo lienzo").clicked() {
@@ -2322,6 +2455,7 @@ impl eframe::App for PixelEditorApp {
                                 self.selection = None;
                                 self.active_tile = 0;
                                 self.dirty = false;
+                                self.fit_canvas_requested = true;
                                 self.status = format!(
                                     "Nuevo lienzo de {} × {} px",
                                     self.canvas_width, self.canvas_height
@@ -3383,6 +3517,33 @@ mod canvas_tests {
                 Color32::from_rgb(111, 111, 111)
             ),
             Color32::from_rgb(131, 131, 131)
+        );
+    }
+
+    #[test]
+    fn checkerboard_texture_uses_a_repeating_two_by_two_pattern() {
+        let light = Color32::from_rgb(151, 151, 151);
+        let dark = Color32::from_rgb(111, 111, 111);
+        let image = checkerboard_image(light, dark);
+
+        assert_eq!(image.size, [2, 2]);
+        assert_eq!(image.pixels, vec![light, dark, dark, light]);
+        assert_eq!(
+            checkerboard_uv(Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 8.0)), 1),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(5.0, 4.0))
+        );
+    }
+
+    #[test]
+    fn brush_texture_damage_is_limited_to_the_clipped_brush_path() {
+        assert_eq!(
+            brush_damage_region((0, 0), (2, 1), 3, 4, 4),
+            Some(Region::new(0, 0, 4, 3))
+        );
+        assert_eq!(brush_damage_region((-20, 0), (-10, 1), 1, 4, 4), None);
+        assert_eq!(
+            merge_regions(Region::new(1, 1, 1, 1), Region::new(3, 2, 2, 2)),
+            Region::new(1, 1, 4, 3)
         );
     }
 }

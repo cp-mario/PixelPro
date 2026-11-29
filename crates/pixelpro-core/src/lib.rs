@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-const MAX_DIMENSION: usize = 512;
+pub const MAX_DIMENSION: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgba(pub [u8; 4]);
@@ -998,6 +998,37 @@ impl PixelProject {
         output
     }
 
+    pub fn composite_region(&self, frame_index: usize, region: Region) -> Vec<Rgba> {
+        if !region.fits(self.width, self.height) {
+            return Vec::new();
+        }
+        let Some(pixel_count) = region.width.checked_mul(region.height) else {
+            return Vec::new();
+        };
+        let Some(frame) = self.frames.get(frame_index) else {
+            return vec![Rgba::TRANSPARENT; pixel_count];
+        };
+        let mut output = vec![Rgba::TRANSPARENT; pixel_count];
+        for (layer, cel) in self.layers.iter().zip(&frame.cels) {
+            let opacity = Self::opacity_at(layer, frame_index);
+            if !layer.visible || opacity == 0 {
+                continue;
+            }
+            for row in 0..region.height {
+                let source_start = (region.y + row) * self.width + region.x;
+                let output_start = row * region.width;
+                for (dst, source) in output[output_start..output_start + region.width]
+                    .iter_mut()
+                    .zip(&cel.pixels[source_start..source_start + region.width])
+                {
+                    let source = Self::apply_layer_effects(*source, &layer.effects);
+                    *dst = Self::composite_over(*dst, source, opacity);
+                }
+            }
+        }
+        output
+    }
+
     pub fn composite_pixel(&self, frame_index: usize, x: usize, y: usize) -> Rgba {
         if x >= self.width || y >= self.height {
             return Rgba::TRANSPARENT;
@@ -1054,6 +1085,34 @@ mod tests {
         assert_eq!(project.pixel(3, 2), Rgba::TRANSPARENT);
         assert!(project.redo(&mut history));
         assert_eq!(project.pixel(3, 2), Rgba::new(240, 40, 30, 255));
+    }
+
+    #[test]
+    fn canvas_dimensions_accept_4096_and_reject_larger_values() {
+        let project = PixelProject::new(4096, 1).unwrap();
+        assert!(project.validate().is_ok());
+        assert!(PixelProject::new(1, 4096).is_ok());
+        assert!(PixelProject::new(4097, 1).is_err());
+        assert!(PixelProject::new(1, 4097).is_err());
+    }
+
+    #[test]
+    fn composite_region_matches_the_same_area_of_the_full_composite() {
+        let mut project = PixelProject::new(4, 3).unwrap();
+        let color = Rgba::new(240, 40, 30, 180);
+        project.set_pixel(2, 1, color);
+        let region = Region::new(1, 1, 2, 2);
+
+        let expected = [
+            project.composite(0)[5],
+            project.composite(0)[6],
+            project.composite(0)[9],
+            project.composite(0)[10],
+        ];
+        assert_eq!(project.composite_region(0, region), expected);
+        assert!(project
+            .composite_region(0, Region::new(3, 2, 2, 2))
+            .is_empty());
     }
 
     #[test]
