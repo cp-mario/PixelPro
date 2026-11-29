@@ -9,9 +9,27 @@ pub enum UiIcon {
     Pause,
     Undo,
     Redo,
+    ToolSelect,
+    ToolPencil,
+    ToolEraser,
+    ToolFill,
+    ToolPicker,
+    ToolLine,
+    ToolRectangle,
+    ToolFilledRectangle,
+    ToolEllipse,
+    ToolFilledEllipse,
+    WindowMinimize,
+    WindowMaximize,
+    WindowRestore,
+    Close,
+    ZoomIn,
+    ZoomOut,
+    Minus,
 }
 
 pub fn apply_theme(ctx: &egui::Context) {
+    egui_extras::install_image_loaders(ctx);
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = Color32::from_rgb(39, 40, 47);
     visuals.panel_fill = Color32::from_rgb(43, 44, 51);
@@ -79,7 +97,10 @@ pub fn tool_button(
     } else {
         Color32::from_rgb(203, 205, 214)
     };
-    paint_tool_icon(ui.painter(), response.rect, label, color);
+    if let Some(icon) = tool_icon(label) {
+        let icon_rect = Rect::from_center_size(response.rect.center(), Vec2::splat(19.0));
+        paint_icon(ui, icon_rect, icon, color);
+    }
     let border = if response.hovered() {
         Color32::from_rgb(181, 197, 255)
     } else {
@@ -108,6 +129,94 @@ pub fn tool_button(
     clicked_button
 }
 
+fn icon_asset(icon: UiIcon) -> (&'static str, &'static [u8]) {
+    match icon {
+        UiIcon::EyeOpen => (
+            "eye-open",
+            include_bytes!("../../../assets/icons/eye-open.svg"),
+        ),
+        UiIcon::EyeClosed => (
+            "eye-closed",
+            include_bytes!("../../../assets/icons/eye-closed.svg"),
+        ),
+        UiIcon::Layer => ("layer", include_bytes!("../../../assets/icons/layer.svg")),
+        UiIcon::Play => ("play", include_bytes!("../../../assets/icons/play.svg")),
+        UiIcon::Pause => ("pause", include_bytes!("../../../assets/icons/pause.svg")),
+        UiIcon::Undo => ("undo", include_bytes!("../../../assets/icons/undo.svg")),
+        UiIcon::Redo => ("redo", include_bytes!("../../../assets/icons/redo.svg")),
+        UiIcon::ToolSelect => (
+            "tool-select",
+            include_bytes!("../../../assets/icons/tool-select.svg"),
+        ),
+        UiIcon::ToolPencil => (
+            "tool-pencil",
+            include_bytes!("../../../assets/icons/tool-pencil.svg"),
+        ),
+        UiIcon::ToolEraser => (
+            "tool-eraser",
+            include_bytes!("../../../assets/icons/tool-eraser.svg"),
+        ),
+        UiIcon::ToolFill => (
+            "tool-fill",
+            include_bytes!("../../../assets/icons/tool-fill.svg"),
+        ),
+        UiIcon::ToolPicker => (
+            "tool-picker",
+            include_bytes!("../../../assets/icons/tool-picker.svg"),
+        ),
+        UiIcon::ToolLine => (
+            "tool-line",
+            include_bytes!("../../../assets/icons/tool-line.svg"),
+        ),
+        UiIcon::ToolRectangle => (
+            "tool-rectangle",
+            include_bytes!("../../../assets/icons/tool-rectangle.svg"),
+        ),
+        UiIcon::ToolFilledRectangle => (
+            "tool-filled-rectangle",
+            include_bytes!("../../../assets/icons/tool-filled-rectangle.svg"),
+        ),
+        UiIcon::ToolEllipse => (
+            "tool-ellipse",
+            include_bytes!("../../../assets/icons/tool-ellipse.svg"),
+        ),
+        UiIcon::ToolFilledEllipse => (
+            "tool-filled-ellipse",
+            include_bytes!("../../../assets/icons/tool-filled-ellipse.svg"),
+        ),
+        UiIcon::WindowMinimize => (
+            "window-minimize",
+            include_bytes!("../../../assets/icons/window-minimize.svg"),
+        ),
+        UiIcon::WindowMaximize => (
+            "window-maximize",
+            include_bytes!("../../../assets/icons/window-maximize.svg"),
+        ),
+        UiIcon::WindowRestore => (
+            "window-restore",
+            include_bytes!("../../../assets/icons/window-restore.svg"),
+        ),
+        UiIcon::Close => ("close", include_bytes!("../../../assets/icons/close.svg")),
+        UiIcon::ZoomIn => (
+            "zoom-in",
+            include_bytes!("../../../assets/icons/zoom-in.svg"),
+        ),
+        UiIcon::ZoomOut => (
+            "zoom-out",
+            include_bytes!("../../../assets/icons/zoom-out.svg"),
+        ),
+        UiIcon::Minus => ("minus", include_bytes!("../../../assets/icons/minus.svg")),
+    }
+}
+
+pub fn paint_icon(ui: &mut egui::Ui, rect: Rect, icon: UiIcon, color: Color32) {
+    let (name, bytes) = icon_asset(icon);
+    let image = egui::Image::from_bytes(format!("bytes://pixelpro-icons/{name}.svg"), bytes)
+        .fit_to_exact_size(rect.size())
+        .tint(color);
+    image.paint_at(ui, rect);
+}
+
 pub fn icon_button(
     ui: &mut egui::Ui,
     selected: bool,
@@ -121,8 +230,13 @@ pub fn icon_button(
     } else {
         Color32::from_rgb(203, 205, 214)
     };
-    let icon_rect = Rect::from_center_size(response.rect.center(), Vec2::splat(16.0));
-    paint_ui_icon(ui.painter(), icon_rect, icon, color);
+    let icon_size = if matches!(icon, UiIcon::ZoomIn | UiIcon::ZoomOut) {
+        16.0
+    } else {
+        18.0
+    };
+    let icon_rect = Rect::from_center_size(response.rect.center(), Vec2::splat(icon_size));
+    paint_icon(ui, icon_rect, icon, color);
     response.on_hover_text(tooltip).clicked()
 }
 
@@ -135,9 +249,9 @@ pub fn layer_button(ui: &mut egui::Ui, selected: bool, name: &str, size: Vec2) -
     };
     let icon_rect = Rect::from_center_size(
         Pos2::new(response.rect.left() + 13.0, response.rect.center().y),
-        Vec2::splat(16.0),
+        Vec2::splat(18.0),
     );
-    paint_ui_icon(ui.painter(), icon_rect, UiIcon::Layer, color);
+    paint_icon(ui, icon_rect, UiIcon::Layer, color);
     ui.painter().text(
         Pos2::new(response.rect.left() + 26.0, response.rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -148,219 +262,19 @@ pub fn layer_button(ui: &mut egui::Ui, selected: bool, name: &str, size: Vec2) -
     response.on_hover_text(name).clicked()
 }
 
-fn paint_ui_icon(painter: &egui::Painter, rect: Rect, icon: UiIcon, color: Color32) {
-    let center = rect.center();
-    let stroke = egui::Stroke::new(1.6_f32, color);
-    match icon {
-        UiIcon::EyeOpen | UiIcon::EyeClosed => {
-            let eye = vec![
-                Pos2::new(rect.left() + 1.0, center.y),
-                Pos2::new(center.x - 3.0, rect.top() + 3.0),
-                Pos2::new(center.x, rect.top() + 2.0),
-                Pos2::new(center.x + 3.0, rect.top() + 3.0),
-                Pos2::new(rect.right() - 1.0, center.y),
-                Pos2::new(center.x + 3.0, rect.bottom() - 3.0),
-                Pos2::new(center.x, rect.bottom() - 2.0),
-                Pos2::new(center.x - 3.0, rect.bottom() - 3.0),
-                Pos2::new(rect.left() + 1.0, center.y),
-            ];
-            painter.add(egui::Shape::line(eye, stroke));
-            if matches!(icon, UiIcon::EyeOpen) {
-                painter.circle_filled(center, 2.0, color);
-            } else {
-                painter.line_segment(
-                    [
-                        Pos2::new(rect.left() + 3.0, rect.bottom() - 3.0),
-                        Pos2::new(rect.right() - 3.0, rect.top() + 3.0),
-                    ],
-                    stroke,
-                );
-            }
-        }
-        UiIcon::Layer => {
-            for offset in [0.0, 3.0, 6.0] {
-                painter.rect_stroke(
-                    Rect::from_min_size(
-                        Pos2::new(rect.left() + offset, rect.top() + offset),
-                        Vec2::splat(10.0),
-                    ),
-                    1.0,
-                    stroke,
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
-        UiIcon::Play => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    Pos2::new(rect.left() + 4.0, rect.top() + 2.0),
-                    Pos2::new(rect.right() - 2.0, center.y),
-                    Pos2::new(rect.left() + 4.0, rect.bottom() - 2.0),
-                ],
-                color,
-                egui::Stroke::NONE,
-            ));
-        }
-        UiIcon::Pause => {
-            painter.rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(rect.left() + 3.0, rect.top() + 2.0),
-                    Pos2::new(center.x - 1.0, rect.bottom() - 2.0),
-                ),
-                1.0,
-                color,
-            );
-            painter.rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(center.x + 1.0, rect.top() + 2.0),
-                    Pos2::new(rect.right() - 3.0, rect.bottom() - 2.0),
-                ),
-                1.0,
-                color,
-            );
-        }
-        UiIcon::Undo => {
-            let arrow = Pos2::new(rect.left() + 4.0, center.y - 2.0);
-            painter.line_segment(
-                [
-                    Pos2::new(rect.right() - 1.0, center.y + 5.0),
-                    Pos2::new(center.x + 2.0, center.y + 5.0),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(center.x + 2.0, center.y + 5.0),
-                    Pos2::new(center.x + 2.0, arrow.y),
-                ],
-                stroke,
-            );
-            painter.line_segment([arrow, Pos2::new(rect.left() + 8.0, arrow.y)], stroke);
-            painter.line_segment([arrow, Pos2::new(rect.left() + 8.0, arrow.y - 4.0)], stroke);
-            painter.line_segment([arrow, Pos2::new(rect.left() + 8.0, arrow.y + 4.0)], stroke);
-        }
-        UiIcon::Redo => {
-            let arrow = Pos2::new(rect.right() - 4.0, center.y - 2.0);
-            painter.line_segment(
-                [
-                    Pos2::new(rect.left() + 1.0, center.y + 5.0),
-                    Pos2::new(center.x - 2.0, center.y + 5.0),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(center.x - 2.0, center.y + 5.0),
-                    Pos2::new(center.x - 2.0, arrow.y),
-                ],
-                stroke,
-            );
-            painter.line_segment([arrow, Pos2::new(rect.right() - 8.0, arrow.y)], stroke);
-            painter.line_segment(
-                [arrow, Pos2::new(rect.right() - 8.0, arrow.y - 4.0)],
-                stroke,
-            );
-            painter.line_segment(
-                [arrow, Pos2::new(rect.right() - 8.0, arrow.y + 4.0)],
-                stroke,
-            );
-        }
-    }
-}
-
-fn paint_tool_icon(painter: &egui::Painter, button: Rect, label: &str, color: Color32) {
-    let center = button.center();
-    let icon = Rect::from_center_size(center, Vec2::splat(17.0));
-    let stroke = egui::Stroke::new(1.8_f32, color);
-    let line = |a: Pos2, b: Pos2| painter.line_segment([a, b], stroke);
-
+fn tool_icon(label: &str) -> Option<UiIcon> {
     match label {
-        "Selección" => {
-            painter.rect_stroke(icon, 0.0, stroke, egui::StrokeKind::Inside);
-            for point in [
-                icon.left_top(),
-                icon.right_top(),
-                icon.left_bottom(),
-                icon.right_bottom(),
-            ] {
-                painter.circle_filled(point, 1.7, color);
-            }
-        }
-        "Lápiz" => {
-            line(icon.left_bottom(), icon.right_top());
-            line(
-                Pos2::new(icon.left() + 2.0, icon.bottom() - 1.0),
-                Pos2::new(icon.left() + 5.0, icon.bottom() - 2.0),
-            );
-            painter.circle_filled(icon.right_top(), 1.5, color);
-        }
-        "Borrador" => {
-            let points = vec![
-                Pos2::new(icon.left() + 1.0, center.y),
-                Pos2::new(center.x, icon.top() + 1.0),
-                Pos2::new(icon.right() - 1.0, icon.top() + 6.0),
-                Pos2::new(center.x + 1.0, icon.bottom() - 1.0),
-            ];
-            painter.add(egui::Shape::convex_polygon(
-                points,
-                Color32::TRANSPARENT,
-                stroke,
-            ));
-            line(
-                Pos2::new(icon.left() + 5.0, center.y + 4.0),
-                Pos2::new(icon.center().x + 5.0, icon.bottom() - 3.0),
-            );
-        }
-        "Relleno" => {
-            line(
-                Pos2::new(icon.left() + 2.0, icon.top() + 5.0),
-                Pos2::new(icon.right() - 2.0, icon.top() + 5.0),
-            );
-            line(
-                Pos2::new(icon.left() + 2.0, icon.top() + 5.0),
-                Pos2::new(icon.left() + 4.0, icon.bottom() - 2.0),
-            );
-            line(
-                Pos2::new(icon.right() - 2.0, icon.top() + 5.0),
-                Pos2::new(icon.right() - 4.0, icon.bottom() - 2.0),
-            );
-            line(
-                Pos2::new(icon.left() + 4.0, icon.bottom() - 2.0),
-                Pos2::new(icon.right() - 4.0, icon.bottom() - 2.0),
-            );
-            line(
-                Pos2::new(center.x - 3.0, icon.top() + 4.0),
-                Pos2::new(center.x - 3.0, icon.top() - 1.0),
-            );
-            line(
-                Pos2::new(center.x - 3.0, icon.top() - 1.0),
-                Pos2::new(center.x + 2.0, icon.top() - 1.0),
-            );
-        }
-        "Cuentagotas" => {
-            painter.circle_stroke(Pos2::new(center.x - 2.0, center.y - 2.0), 4.5, stroke);
-            line(
-                Pos2::new(center.x + 1.0, center.y + 1.0),
-                icon.right_bottom(),
-            );
-            painter.circle_filled(icon.right_bottom(), 1.5, color);
-        }
-        "Línea" => {
-            line(icon.left_bottom(), icon.right_top());
-        }
-        "Rectángulo" => {
-            painter.rect_stroke(icon, 0.0, stroke, egui::StrokeKind::Inside);
-        }
-        "Rectángulo relleno" => {
-            painter.rect_filled(icon.shrink(1.0), 1.0, color);
-        }
-        "Elipse" => {
-            painter.circle_stroke(center, 8.0, stroke);
-        }
-        "Círculo relleno" => {
-            painter.circle_filled(center, 7.0, color);
-        }
-        _ => {}
+        "Selección" => Some(UiIcon::ToolSelect),
+        "Lápiz" => Some(UiIcon::ToolPencil),
+        "Borrador" => Some(UiIcon::ToolEraser),
+        "Relleno" => Some(UiIcon::ToolFill),
+        "Cuentagotas" => Some(UiIcon::ToolPicker),
+        "Línea" => Some(UiIcon::ToolLine),
+        "Rectángulo" => Some(UiIcon::ToolRectangle),
+        "Rectángulo relleno" => Some(UiIcon::ToolFilledRectangle),
+        "Elipse" => Some(UiIcon::ToolEllipse),
+        "Círculo relleno" => Some(UiIcon::ToolFilledEllipse),
+        _ => None,
     }
 }
 

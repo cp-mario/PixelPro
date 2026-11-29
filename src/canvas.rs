@@ -1,7 +1,14 @@
 use super::*;
 
-fn shape_preview_color(_tool: Tool) -> Color32 {
-    Color32::WHITE
+const ACTIVE_CURSOR_OUTLINE_WIDTH: f32 = 1.5;
+const INACTIVE_CURSOR_OUTLINE_WIDTH: f32 = 3.0;
+
+pub(super) fn tool_cursor_colors(right_button_active: bool) -> (Color32, Color32) {
+    if right_button_active {
+        (Color32::LIGHT_GRAY, Color32::WHITE)
+    } else {
+        (Color32::WHITE, Color32::LIGHT_GRAY)
+    }
 }
 
 fn canvas_pixel_rect(
@@ -27,6 +34,7 @@ fn canvas_pixel_rect(
 struct ToolBase {
     hover_fill: Color32,
     hover_outline: Color32,
+    hover_outline_width: f32,
 }
 
 impl ToolBase {
@@ -35,6 +43,7 @@ impl ToolBase {
             Tool::Fill => Self {
                 hover_fill: Color32::from_rgba_unmultiplied(181, 197, 255, 45),
                 hover_outline: Color32::WHITE,
+                hover_outline_width: ACTIVE_CURSOR_OUTLINE_WIDTH,
             },
             Tool::Line
             | Tool::Rectangle
@@ -43,14 +52,17 @@ impl ToolBase {
             | Tool::FilledEllipse => Self {
                 hover_fill: Color32::TRANSPARENT,
                 hover_outline: Color32::WHITE,
+                hover_outline_width: ACTIVE_CURSOR_OUTLINE_WIDTH,
             },
             Tool::Select => Self {
                 hover_fill: Color32::TRANSPARENT,
                 hover_outline: Color32::from_rgb(255, 215, 90),
+                hover_outline_width: ACTIVE_CURSOR_OUTLINE_WIDTH,
             },
             _ => Self {
                 hover_fill: Color32::TRANSPARENT,
                 hover_outline: brush_preview_outline_color(brush_size, hovered_color),
+                hover_outline_width: ACTIVE_CURSOR_OUTLINE_WIDTH,
             },
         }
     }
@@ -60,7 +72,7 @@ impl ToolBase {
         painter.rect_stroke(
             bounds,
             0.0,
-            egui::Stroke::new(1.5_f32, self.hover_outline),
+            egui::Stroke::new(self.hover_outline_width, self.hover_outline),
             egui::StrokeKind::Inside,
         );
     }
@@ -77,6 +89,44 @@ impl CanvasTool for Tool {
 }
 
 impl PixelEditorApp {
+    fn paint_tool_cursor(
+        &self,
+        tool: Tool,
+        painter: &egui::Painter,
+        canvas: Rect,
+        position: (isize, isize),
+        start: Option<(isize, isize)>,
+        scale: f32,
+        hovered_color: Option<Rgba>,
+        outline_color: Color32,
+        outline_width: f32,
+    ) {
+        if is_brush_tool(tool) {
+            self.paint_brush_cursor(
+                tool,
+                painter,
+                canvas,
+                position,
+                scale,
+                hovered_color,
+                outline_color,
+                outline_width,
+            );
+        } else {
+            self.paint_tool_preview(
+                tool,
+                painter,
+                canvas,
+                position,
+                start,
+                scale,
+                hovered_color,
+                outline_color,
+                outline_width,
+            );
+        }
+    }
+
     fn paint_brush_cursor(
         &self,
         tool: Tool,
@@ -85,13 +135,17 @@ impl PixelEditorApp {
         position: (isize, isize),
         scale: f32,
         hovered_color: Option<Rgba>,
+        outline_color: Color32,
+        outline_width: f32,
     ) {
         let tool_settings = self.tool_settings[tool.index()];
         let brush_size = match tool {
             Tool::Rectangle | Tool::Ellipse => tool_settings.line_thickness.max(1),
             _ => tool_settings.brush_size.max(1),
         };
-        let base = ToolBase::for_tool(tool, brush_size, hovered_color);
+        let mut base = ToolBase::for_tool(tool, brush_size, hovered_color);
+        base.hover_outline = outline_color;
+        base.hover_outline_width = outline_width;
         let offset = (brush_size.saturating_sub(1) / 2) as f32;
         let preview_min = canvas.min
             + Vec2::new(
@@ -99,7 +153,7 @@ impl PixelEditorApp {
                 (position.1 as f32 - offset) * scale,
             );
         let preview = Rect::from_min_size(preview_min, Vec2::splat(brush_size as f32 * scale));
-        let stroke = egui::Stroke::new(1.5_f32, base.hover_outline);
+        let stroke = egui::Stroke::new(base.hover_outline_width, base.hover_outline);
         if tool_settings.brush_shape == BrushShape::Circle
             && brush_size > 1
             && brush_size <= 64
@@ -249,8 +303,12 @@ impl PixelEditorApp {
         start: Option<(isize, isize)>,
         scale: f32,
         hovered_color: Option<Rgba>,
+        outline_color: Color32,
+        outline_width: f32,
     ) {
-        let base = tool.base(1, hovered_color);
+        let mut base = tool.base(1, hovered_color);
+        base.hover_outline = outline_color;
+        base.hover_outline_width = outline_width;
         if start.is_none()
             && matches!(
                 tool,
@@ -261,7 +319,16 @@ impl PixelEditorApp {
                     | Tool::FilledEllipse
             )
         {
-            self.paint_brush_cursor(tool, painter, canvas, position, scale, hovered_color);
+            self.paint_brush_cursor(
+                tool,
+                painter,
+                canvas,
+                position,
+                scale,
+                hovered_color,
+                outline_color,
+                outline_width,
+            );
             return;
         }
         if tool == Tool::Select {
@@ -303,7 +370,6 @@ impl PixelEditorApp {
                 self.tool_settings[tool.index()].brush_shape,
                 self.tool_settings[tool.index()].line_thickness,
             );
-            let color = shape_preview_color(tool);
             for (from, to) in shape_preview_outline_edges(&pixels) {
                 let from = Pos2::new(
                     canvas.left() + from.0 as f32 * scale,
@@ -313,7 +379,7 @@ impl PixelEditorApp {
                     canvas.left() + to.0 as f32 * scale,
                     canvas.top() + to.1 as f32 * scale,
                 );
-                painter.line_segment([from, to], egui::Stroke::new(1.0_f32, color));
+                painter.line_segment([from, to], egui::Stroke::new(outline_width, outline_color));
             }
         } else if tool == Tool::Fill {
             let cursor = Rect::from_min_size(
@@ -624,29 +690,81 @@ impl PixelEditorApp {
             self.project
                 .composite_pixel(self.project.current_frame, x, y)
         });
-        if is_brush_tool(preview_tool) {
-            if let Some(position) =
-                canvas_pointer.map(|position| canvas_pixel_from_pointer(position, rect, scale))
-            {
-                self.paint_brush_cursor(
+        let right_button_active =
+            secondary_down || self.stroke_button == Some(egui::PointerButton::Secondary);
+        let (left_cursor_color, right_cursor_color) = tool_cursor_colors(right_button_active);
+        if let Some(position) = canvas_position {
+            if stroke_down {
+                self.paint_tool_cursor(
                     preview_tool,
                     &painter,
                     rect,
                     position,
+                    self.stroke_start,
                     scale,
                     hovered_color,
+                    Color32::WHITE,
+                    ACTIVE_CURSOR_OUTLINE_WIDTH,
+                );
+            } else if self.left_tool == self.right_tool {
+                self.paint_tool_cursor(
+                    preview_tool,
+                    &painter,
+                    rect,
+                    position,
+                    None,
+                    scale,
+                    hovered_color,
+                    Color32::WHITE,
+                    ACTIVE_CURSOR_OUTLINE_WIDTH,
+                );
+            } else if right_button_active {
+                self.paint_tool_cursor(
+                    self.left_tool,
+                    &painter,
+                    rect,
+                    position,
+                    None,
+                    scale,
+                    hovered_color,
+                    left_cursor_color,
+                    INACTIVE_CURSOR_OUTLINE_WIDTH,
+                );
+                self.paint_tool_cursor(
+                    self.right_tool,
+                    &painter,
+                    rect,
+                    position,
+                    None,
+                    scale,
+                    hovered_color,
+                    right_cursor_color,
+                    ACTIVE_CURSOR_OUTLINE_WIDTH,
+                );
+            } else {
+                self.paint_tool_cursor(
+                    self.right_tool,
+                    &painter,
+                    rect,
+                    position,
+                    None,
+                    scale,
+                    hovered_color,
+                    right_cursor_color,
+                    INACTIVE_CURSOR_OUTLINE_WIDTH,
+                );
+                self.paint_tool_cursor(
+                    self.left_tool,
+                    &painter,
+                    rect,
+                    position,
+                    None,
+                    scale,
+                    hovered_color,
+                    left_cursor_color,
+                    ACTIVE_CURSOR_OUTLINE_WIDTH,
                 );
             }
-        } else if let Some(position) = canvas_position {
-            self.paint_tool_preview(
-                preview_tool,
-                &painter,
-                rect,
-                position,
-                stroke_down.then_some(self.stroke_start).flatten(),
-                scale,
-                hovered_color,
-            );
         }
         if !pan_active {
             let pressed_button = if primary_pressed {
@@ -862,19 +980,6 @@ impl PixelEditorApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shape_previews_use_white_instead_of_the_drawing_color() {
-        for tool in [
-            Tool::Line,
-            Tool::Rectangle,
-            Tool::FilledRectangle,
-            Tool::Ellipse,
-            Tool::FilledEllipse,
-        ] {
-            assert_eq!(shape_preview_color(tool), Color32::WHITE);
-        }
-    }
 
     #[test]
     fn picker_uses_the_pencil_hover_style() {

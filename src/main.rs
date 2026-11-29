@@ -104,7 +104,6 @@ fn native_window_control_button(ui: &mut egui::Ui, control: NativeWindowControl)
             .fill(Color32::TRANSPARENT)
             .stroke(egui::Stroke::NONE),
     );
-    let center = response.rect.center();
     let icon_color = ui.visuals().widgets.inactive.fg_stroke.color;
     if response.hovered() {
         let fill = match control {
@@ -114,48 +113,14 @@ fn native_window_control_button(ui: &mut egui::Ui, control: NativeWindowControl)
         ui.painter().rect_filled(response.rect, 3.0, fill);
     }
 
-    match control {
-        NativeWindowControl::Minimize => {
-            ui.painter().line_segment(
-                [center + Vec2::new(-4.0, 0.0), center + Vec2::new(4.0, 0.0)],
-                egui::Stroke::new(1.5_f32, icon_color),
-            );
-        }
-        NativeWindowControl::Maximized(false) => {
-            ui.painter().rect_stroke(
-                Rect::from_center_size(center, Vec2::splat(9.0)),
-                0.0,
-                egui::Stroke::new(1.2_f32, icon_color),
-                egui::StrokeKind::Inside,
-            );
-        }
-        NativeWindowControl::Maximized(true) => {
-            let back = Rect::from_center_size(center + Vec2::new(-1.5, 1.5), Vec2::splat(8.0));
-            let front = Rect::from_center_size(center + Vec2::new(1.5, -1.5), Vec2::splat(8.0));
-            ui.painter().rect_stroke(
-                back,
-                0.0,
-                egui::Stroke::new(1.2_f32, icon_color),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().rect_stroke(
-                front,
-                0.0,
-                egui::Stroke::new(1.2_f32, icon_color),
-                egui::StrokeKind::Inside,
-            );
-        }
-        NativeWindowControl::Close => {
-            ui.painter().line_segment(
-                [center + Vec2::new(-3.5, -3.5), center + Vec2::new(3.5, 3.5)],
-                egui::Stroke::new(1.5_f32, icon_color),
-            );
-            ui.painter().line_segment(
-                [center + Vec2::new(3.5, -3.5), center + Vec2::new(-3.5, 3.5)],
-                egui::Stroke::new(1.5_f32, icon_color),
-            );
-        }
-    }
+    let icon = match control {
+        NativeWindowControl::Minimize => pixelpro_ui::UiIcon::WindowMinimize,
+        NativeWindowControl::Maximized(false) => pixelpro_ui::UiIcon::WindowMaximize,
+        NativeWindowControl::Maximized(true) => pixelpro_ui::UiIcon::WindowRestore,
+        NativeWindowControl::Close => pixelpro_ui::UiIcon::Close,
+    };
+    let icon_rect = Rect::from_center_size(response.rect.center(), Vec2::splat(16.0));
+    pixelpro_ui::paint_icon(ui, icon_rect, icon, icon_color);
 
     let tooltip = match control {
         NativeWindowControl::Minimize => "Minimizar",
@@ -734,7 +699,8 @@ fn canvas_wheel_input(events: &[egui::Event], ctrl_down: bool) -> CanvasWheelInp
                     delta.y
                 };
             } else {
-                wheel.pan_delta += delta;
+                wheel.zoom_delta += delta.y;
+                wheel.pan_delta.x += delta.x;
             }
         }
     }
@@ -2000,10 +1966,22 @@ impl eframe::App for PixelEditorApp {
                                 Color32::from_rgb(125, 190, 145)
                             }),
                         );
-                        if ui.small_button("+").on_hover_text("Acercar").clicked() {
+                        if pixelpro_ui::icon_button(
+                            ui,
+                            false,
+                            pixelpro_ui::UiIcon::ZoomIn,
+                            "Acercar",
+                            Vec2::splat(22.0),
+                        ) {
                             self.zoom = (self.zoom * 1.25).min(MAX_CANVAS_ZOOM);
                         }
-                        if ui.small_button("-").on_hover_text("Alejar").clicked() {
+                        if pixelpro_ui::icon_button(
+                            ui,
+                            false,
+                            pixelpro_ui::UiIcon::ZoomOut,
+                            "Alejar",
+                            Vec2::splat(22.0),
+                        ) {
                             self.zoom = (self.zoom / 1.25).max(MIN_CANVAS_ZOOM);
                         }
                         if ui
@@ -2085,7 +2063,7 @@ impl eframe::App for PixelEditorApp {
                                             },
                                         );
                                         title.append(
-                                            "    ×",
+                                            "    ",
                                             0.0,
                                             egui::TextFormat {
                                                 color: Color32::from_rgb(190, 193, 205),
@@ -2100,16 +2078,26 @@ impl eframe::App for PixelEditorApp {
                                         );
                                         let close_hover_rect = tab_close_hover_rect(response.rect);
                                         let close_rect = close_hover_rect;
-                                        if response
+                                        let close_hovered = response
                                             .hover_pos()
-                                            .is_some_and(|position| close_rect.contains(position))
-                                        {
+                                            .is_some_and(|position| close_rect.contains(position));
+                                        if close_hovered {
                                             ui.painter().rect_filled(
                                                 close_hover_rect,
                                                 egui::CornerRadius::same(4),
                                                 Color32::from_rgba_unmultiplied(89, 101, 145, 90),
                                             );
                                         }
+                                        pixelpro_ui::paint_icon(
+                                            ui,
+                                            close_rect.shrink(3.0),
+                                            pixelpro_ui::UiIcon::Close,
+                                            if close_hovered {
+                                                Color32::WHITE
+                                            } else {
+                                                Color32::from_rgb(190, 193, 205)
+                                            },
+                                        );
                                         let (primary_pressed, press_origin) = ui.input(|input| {
                                             (
                                                 input
@@ -2488,11 +2476,13 @@ impl eframe::App for PixelEditorApp {
                         self.project.add_frame(&mut self.history);
                         self.mark_changed();
                     }
-                    if ui
-                        .small_button("-")
-                        .on_hover_text("Eliminar fotograma")
-                        .clicked()
-                        && self.project.remove_current_frame(&mut self.history)
+                    if pixelpro_ui::icon_button(
+                        ui,
+                        false,
+                        pixelpro_ui::UiIcon::Minus,
+                        "Eliminar fotograma",
+                        Vec2::splat(22.0),
+                    ) && self.project.remove_current_frame(&mut self.history)
                     {
                         self.mark_changed();
                     }
@@ -2606,16 +2596,28 @@ impl eframe::App for PixelEditorApp {
                                             });
                                         let active = self.project.current_frame == frame_index
                                             && self.project.current_layer == layer_index;
-                                        if ui
-                                            .add_sized(
-                                                Vec2::new(54.0, 25.0),
-                                                egui::Button::new(if has_pixels {
-                                                    "X"
-                                                } else {
-                                                    "-"
-                                                })
-                                                .selected(active),
-                                            )
+                                        let cel_response = ui.add_sized(
+                                            Vec2::new(54.0, 25.0),
+                                            egui::Button::new("").selected(active),
+                                        );
+                                        pixelpro_ui::paint_icon(
+                                            ui,
+                                            Rect::from_center_size(
+                                                cel_response.rect.center(),
+                                                Vec2::splat(14.0),
+                                            ),
+                                            if has_pixels {
+                                                pixelpro_ui::UiIcon::Close
+                                            } else {
+                                                pixelpro_ui::UiIcon::Minus
+                                            },
+                                            if active {
+                                                Color32::WHITE
+                                            } else {
+                                                ui.visuals().widgets.inactive.fg_stroke.color
+                                            },
+                                        );
+                                        if cel_response
                                             .on_hover_text(format!(
                                                 "Capa {} · Fotograma {}",
                                                 layer_index + 1,

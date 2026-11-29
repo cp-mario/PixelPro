@@ -257,6 +257,37 @@ fn restoring_all_settings_keeps_the_settings_window_open() {
 }
 
 #[test]
+fn ui_scale_commits_after_enter_focus_loss_or_slider_drag() {
+    assert!(canvas_support::ui_scale_commit_triggered(
+        true, false, false, false
+    ));
+    assert!(canvas_support::ui_scale_commit_triggered(
+        false, true, false, false
+    ));
+    assert!(canvas_support::ui_scale_commit_triggered(
+        false, false, true, true
+    ));
+    assert!(!canvas_support::ui_scale_commit_triggered(
+        false, false, true, false
+    ));
+    assert!(!canvas_support::ui_scale_commit_triggered(
+        false, false, false, true
+    ));
+}
+
+#[test]
+fn active_mouse_button_controls_tool_cursor_outline_colors() {
+    assert_eq!(
+        canvas::tool_cursor_colors(false),
+        (Color32::WHITE, Color32::LIGHT_GRAY)
+    );
+    assert_eq!(
+        canvas::tool_cursor_colors(true),
+        (Color32::LIGHT_GRAY, Color32::WHITE)
+    );
+}
+
+#[test]
 fn canvas_can_pan_with_middle_button_or_space_and_primary_drag() {
     assert!(canvas_pan_gesture_active(true, false, false));
     assert!(canvas_pan_gesture_active(false, true, true));
@@ -606,7 +637,7 @@ fn ctrl_wheel_increases_both_assigned_tool_sizes_by_default() {
 }
 
 #[test]
-fn normal_wheel_pans_and_respects_event_units() {
+fn normal_wheel_zooms_and_respects_event_units() {
     let point_event = egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(0.0, 120.0),
@@ -615,9 +646,9 @@ fn normal_wheel_pans_and_respects_event_units() {
     assert_eq!(
         canvas_wheel_input(&[point_event], false),
         CanvasWheelInput {
-            zoom_delta: 0.0,
+            zoom_delta: 120.0,
             brush_delta: 0.0,
-            pan_delta: Vec2::new(0.0, 120.0),
+            pan_delta: Vec2::ZERO,
         }
     );
 
@@ -629,9 +660,23 @@ fn normal_wheel_pans_and_respects_event_units() {
     assert_eq!(
         canvas_wheel_input(&[line_event], false),
         CanvasWheelInput {
+            zoom_delta: 120.0,
+            brush_delta: 0.0,
+            pan_delta: Vec2::ZERO,
+        }
+    );
+
+    let horizontal_event = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(120.0, 0.0),
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(
+        canvas_wheel_input(&[horizontal_event], false),
+        CanvasWheelInput {
             zoom_delta: 0.0,
             brush_delta: 0.0,
-            pan_delta: Vec2::new(0.0, 120.0),
+            pan_delta: Vec2::new(120.0, 0.0),
         }
     );
 }
@@ -711,7 +756,7 @@ fn fill_drag_started_outside_waits_until_pointer_enters_canvas() {
 }
 
 #[test]
-fn wheel_pans_canvas_without_interrupting_a_shape_stroke() {
+fn wheel_zooms_canvas_without_interrupting_a_shape_stroke() {
     let context = egui::Context::default();
     let mut app = PixelEditorApp::default();
     app.project = PixelProject::new(16, 16).unwrap();
@@ -743,7 +788,8 @@ fn wheel_pans_canvas_without_interrupting_a_shape_stroke() {
             },
         ],
     );
-    assert_eq!(app.canvas_pan.y, 40.0);
+    assert!(app.zoom > 10.0);
+    assert_eq!(app.canvas_pan, Vec2::ZERO);
     run_canvas_input_frame(&context, &mut app, vec![pointer_button_event(end, false)]);
 
     assert!(

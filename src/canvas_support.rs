@@ -1,5 +1,14 @@
 use super::*;
 
+pub(super) fn ui_scale_commit_triggered(
+    drag_stopped: bool,
+    lost_focus: bool,
+    field_focused: bool,
+    enter_pressed: bool,
+) -> bool {
+    drag_stopped || lost_focus || (field_focused && enter_pressed)
+}
+
 impl PixelEditorApp {
     pub(super) fn update_onion_texture(&mut self, ctx: &egui::Context) {
         let settings = self.settings_snapshot();
@@ -236,7 +245,13 @@ impl PixelEditorApp {
             let scale_response = ui.add(
                 egui::Slider::new(&mut settings.ui_scale, 0.75..=1.5).text("Escala de interfaz"),
             );
-            if scale_response.drag_stopped() {
+            let enter_pressed = ui.input(|input| input.key_pressed(egui::Key::Enter));
+            if ui_scale_commit_triggered(
+                scale_response.drag_stopped(),
+                scale_response.lost_focus(),
+                scale_response.has_focus(),
+                enter_pressed,
+            ) {
                 settings.applied_ui_scale = settings.ui_scale;
             }
             ui.checkbox(
