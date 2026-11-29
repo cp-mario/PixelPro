@@ -203,6 +203,35 @@ impl PixelEditorApp {
             );
 
             ui.separator();
+            ui.heading("Herramientas");
+            ui.checkbox(
+                &mut settings.remember_tool_settings_per_document,
+                "Conservar ajustes de herramienta por lienzo durante la sesión",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Ctrl + rueda cambia el tamaño en");
+                egui::ComboBox::from_id_salt("brush-wheel-target")
+                    .selected_text(settings.brush_wheel_target.label())
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut settings.brush_wheel_target,
+                            BrushWheelTarget::Both,
+                            BrushWheelTarget::Both.label(),
+                        );
+                        ui.selectable_value(
+                            &mut settings.brush_wheel_target,
+                            BrushWheelTarget::Left,
+                            BrushWheelTarget::Left.label(),
+                        );
+                        ui.selectable_value(
+                            &mut settings.brush_wheel_target,
+                            BrushWheelTarget::Right,
+                            BrushWheelTarget::Right.label(),
+                        );
+                    });
+            });
+
+            ui.separator();
             ui.heading("Interfaz");
             let scale_response = ui.add(
                 egui::Slider::new(&mut settings.ui_scale, 0.75..=1.5).text("Escala de interfaz"),

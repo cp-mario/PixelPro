@@ -247,6 +247,7 @@ fn clipped_region_from_signed(
     ))
 }
 
+#[cfg(test)]
 fn rasterized_shape_pixels(
     tool: Tool,
     from: (isize, isize),
@@ -255,6 +256,28 @@ fn rasterized_shape_pixels(
     height: usize,
     brush_size: usize,
     brush_shape: BrushShape,
+) -> Vec<(usize, usize)> {
+    rasterized_shape_pixels_with_thickness(
+        tool,
+        from,
+        to,
+        width,
+        height,
+        brush_size,
+        brush_shape,
+        1,
+    )
+}
+
+fn rasterized_shape_pixels_with_thickness(
+    tool: Tool,
+    from: (isize, isize),
+    to: (isize, isize),
+    width: usize,
+    height: usize,
+    brush_size: usize,
+    brush_shape: BrushShape,
+    line_thickness: usize,
 ) -> Vec<(usize, usize)> {
     if width == 0 || height == 0 {
         return Vec::new();
@@ -327,13 +350,14 @@ fn rasterized_shape_pixels(
             let right = from.0.max(to.0) as i128;
             let top = from.1.min(to.1) as i128;
             let bottom = from.1.max(to.1) as i128;
+            let line_thickness = line_thickness.max(1) as i128;
             for pixel_y in top.max(0)..=(bottom.min(height as i128 - 1)) {
                 for pixel_x in left.max(0)..=(right.min(width as i128 - 1)) {
                     if tool == Tool::FilledRectangle
-                        || pixel_x == left
-                        || pixel_x == right
-                        || pixel_y == top
-                        || pixel_y == bottom
+                        || pixel_x - left < line_thickness
+                        || right - pixel_x < line_thickness
+                        || pixel_y - top < line_thickness
+                        || bottom - pixel_y < line_thickness
                     {
                         pixels.push((pixel_x as usize, pixel_y as usize));
                     }
@@ -347,7 +371,9 @@ fn rasterized_shape_pixels(
             let bottom = from.1.max(to.1) as i128;
             let shape_width = right - left + 1;
             let shape_height = bottom - top + 1;
+            let line_thickness = line_thickness.max(1);
             if tool == Tool::Ellipse
+                && line_thickness == 1
                 && (shape_width * 2 <= shape_height || shape_height * 2 <= shape_width)
             {
                 pixels.extend(rasterized_narrow_ellipse_outline(
@@ -359,8 +385,8 @@ fn rasterized_shape_pixels(
             let center_y = (top as f32 + bottom as f32) / 2.0;
             let radius_x = ((right - left + 1) as f32 / 2.0).max(0.5);
             let radius_y = ((bottom - top + 1) as f32 / 2.0).max(0.5);
-            let inner_radius_x = (radius_x - 1.0).max(0.0);
-            let inner_radius_y = (radius_y - 1.0).max(0.0);
+            let inner_radius_x = (radius_x - line_thickness as f32).max(0.0);
+            let inner_radius_y = (radius_y - line_thickness as f32).max(0.0);
             for pixel_y in top.max(0)..=(bottom.min(height as i128 - 1)) {
                 for pixel_x in left.max(0)..=(right.min(width as i128 - 1)) {
                     let dx = (pixel_x as f32 - center_x) / radius_x;
@@ -491,6 +517,7 @@ fn append_nearest_ellipse_pixels(
     }
 }
 
+#[cfg(test)]
 fn shape_preview_pixels(
     tool: Tool,
     from: (isize, isize),
@@ -500,7 +527,29 @@ fn shape_preview_pixels(
     brush_size: usize,
     brush_shape: BrushShape,
 ) -> Vec<(usize, usize)> {
-    rasterized_shape_pixels(tool, from, to, width, height, brush_size, brush_shape)
+    shape_preview_pixels_with_thickness(tool, from, to, width, height, brush_size, brush_shape, 1)
+}
+
+fn shape_preview_pixels_with_thickness(
+    tool: Tool,
+    from: (isize, isize),
+    to: (isize, isize),
+    width: usize,
+    height: usize,
+    brush_size: usize,
+    brush_shape: BrushShape,
+    line_thickness: usize,
+) -> Vec<(usize, usize)> {
+    rasterized_shape_pixels_with_thickness(
+        tool,
+        from,
+        to,
+        width,
+        height,
+        brush_size,
+        brush_shape,
+        line_thickness,
+    )
 }
 
 fn shape_preview_outline_edges(pixels: &[(usize, usize)]) -> Vec<((usize, usize), (usize, usize))> {
@@ -674,9 +723,9 @@ fn canvas_wheel_input(events: &[egui::Event], ctrl_down: bool) -> CanvasWheelInp
                 normalized_wheel_delta(*unit, delta.x),
                 normalized_wheel_delta(*unit, delta.y),
             );
-            if modifiers.alt {
+            if modifiers.ctrl || ctrl_down {
                 wheel.brush_delta += normalized_brush_wheel_delta(*unit, delta.y);
-            } else if modifiers.ctrl || ctrl_down {
+            } else if modifiers.alt {
                 wheel.zoom_delta += delta.y;
             } else if modifiers.shift {
                 wheel.pan_delta.x += if delta.x.abs() > f32::EPSILON {
@@ -701,6 +750,40 @@ fn adjust_brush_size_by_steps(brush_size: usize, steps: i32) -> usize {
             .max(1)
     } else {
         brush_size.max(1)
+    }
+}
+
+fn adjust_tool_settings_for_wheel(
+    tool_settings: &mut [ToolSettings; TOOL_COUNT],
+    tool: Tool,
+    steps: i32,
+) {
+    let settings = &mut tool_settings[tool.index()];
+    match tool {
+        Tool::Pencil | Tool::Eraser | Tool::Line => {
+            settings.brush_size = adjust_brush_size_by_steps(settings.brush_size, steps);
+        }
+        Tool::Rectangle | Tool::Ellipse => {
+            settings.line_thickness = adjust_brush_size_by_steps(settings.line_thickness, steps);
+        }
+        _ => {}
+    }
+}
+
+fn adjust_button_tool_settings_for_wheel(
+    tool_settings: &mut [ToolSettings; TOOL_COUNT],
+    left_tool: Tool,
+    right_tool: Tool,
+    target: BrushWheelTarget,
+    steps: i32,
+) {
+    if target != BrushWheelTarget::Right {
+        adjust_tool_settings_for_wheel(tool_settings, left_tool, steps);
+    }
+    if target != BrushWheelTarget::Left
+        && (target != BrushWheelTarget::Both || right_tool != left_tool)
+    {
+        adjust_tool_settings_for_wheel(tool_settings, right_tool, steps);
     }
 }
 
@@ -787,6 +870,75 @@ enum Tool {
     Select,
 }
 
+impl Tool {
+    fn index(self) -> usize {
+        match self {
+            Self::Pencil => 0,
+            Self::Eraser => 1,
+            Self::Fill => 2,
+            Self::Picker => 3,
+            Self::Line => 4,
+            Self::Rectangle => 5,
+            Self::FilledRectangle => 6,
+            Self::Ellipse => 7,
+            Self::FilledEllipse => 8,
+            Self::Select => 9,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pencil => "Lápiz",
+            Self::Eraser => "Borrador",
+            Self::Fill => "Relleno",
+            Self::Picker => "Cuentagotas",
+            Self::Line => "Línea",
+            Self::Rectangle => "Rectángulo",
+            Self::FilledRectangle => "Rectángulo relleno",
+            Self::Ellipse => "Círculo sin relleno",
+            Self::FilledEllipse => "Círculo relleno",
+            Self::Select => "Selección",
+        }
+    }
+}
+
+const TOOL_COUNT: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ToolSettings {
+    brush_size: usize,
+    brush_shape: BrushShape,
+    line_thickness: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BrushWheelTarget {
+    #[default]
+    Both,
+    Left,
+    Right,
+}
+
+impl BrushWheelTarget {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Both => "Ambos botones",
+            Self::Left => "Botón izquierdo",
+            Self::Right => "Botón derecho",
+        }
+    }
+}
+
+impl Default for ToolSettings {
+    fn default() -> Self {
+        Self {
+            brush_size: 1,
+            brush_shape: BrushShape::Square,
+            line_thickness: 1,
+        }
+    }
+}
+
 struct MiddleClick {
     started_at: Instant,
     start_position: Pos2,
@@ -801,6 +953,7 @@ struct DrawingDocument {
     dirty: bool,
     zoom: f32,
     view_initialized: bool,
+    tool_settings: Option<[ToolSettings; TOOL_COUNT]>,
 }
 
 #[derive(Clone, PartialEq)]
@@ -822,6 +975,8 @@ struct EditorSettings {
     ui_scale: f32,
     applied_ui_scale: f32,
     crosshair_cursor: bool,
+    remember_tool_settings_per_document: bool,
+    brush_wheel_target: BrushWheelTarget,
     show_settings: bool,
     onion_settings_changed: bool,
 }
@@ -846,6 +1001,8 @@ impl Default for EditorSettings {
             ui_scale: 1.0,
             applied_ui_scale: 1.0,
             crosshair_cursor: true,
+            remember_tool_settings_per_document: false,
+            brush_wheel_target: BrushWheelTarget::Both,
             show_settings: false,
             onion_settings_changed: false,
         }
@@ -871,8 +1028,8 @@ struct PixelEditorApp {
     stroke_button: Option<egui::PointerButton>,
     stroke_edit_started: bool,
     color: Color32,
-    brush_size: usize,
-    brush_shape: BrushShape,
+    tool_settings: [ToolSettings; TOOL_COUNT],
+    remember_tool_settings_per_document: bool,
     brush_scroll_remainder: f32,
     zoom: f32,
     canvas_pan: Vec2,
@@ -939,6 +1096,7 @@ impl Default for PixelEditorApp {
                 dirty: false,
                 zoom: 8.0,
                 view_initialized: false,
+                tool_settings: None,
             }],
             active_document: 0,
             left_tool: Tool::Pencil,
@@ -947,8 +1105,8 @@ impl Default for PixelEditorApp {
             stroke_button: None,
             stroke_edit_started: false,
             color: Color32::from_rgb(240, 92, 82),
-            brush_size: 1,
-            brush_shape: BrushShape::Square,
+            tool_settings: [ToolSettings::default(); TOOL_COUNT],
+            remember_tool_settings_per_document: false,
             brush_scroll_remainder: 0.0,
             zoom: 8.0,
             canvas_pan: Vec2::ZERO,
@@ -1015,6 +1173,9 @@ impl PixelEditorApp {
             std::mem::swap(&mut self.project_path, &mut previous.project_path);
             std::mem::swap(&mut self.dirty, &mut previous.dirty);
             previous.zoom = self.zoom;
+            if self.remember_tool_settings_per_document {
+                previous.tool_settings = Some(self.tool_settings);
+            }
         }
         {
             let next = &mut self.documents[index];
@@ -1024,6 +1185,9 @@ impl PixelEditorApp {
             std::mem::swap(&mut self.dirty, &mut next.dirty);
             self.zoom = next.zoom;
             self.fit_canvas_requested = !next.view_initialized;
+            if self.remember_tool_settings_per_document {
+                self.tool_settings = next.tool_settings.unwrap_or(self.tool_settings);
+            }
         }
 
         self.active_document = index;
@@ -1049,8 +1213,116 @@ impl PixelEditorApp {
         self.stop_audio();
     }
 
+    fn sync_tool_settings_mode(&mut self, remember_per_document: bool) {
+        if self.remember_tool_settings_per_document == remember_per_document {
+            return;
+        }
+
+        if remember_per_document {
+            for document in &mut self.documents {
+                document.tool_settings = Some(self.tool_settings);
+            }
+        } else {
+            for document in &mut self.documents {
+                document.tool_settings = None;
+            }
+        }
+        self.remember_tool_settings_per_document = remember_per_document;
+    }
+
+    fn new_document_tool_settings(&self) -> Option<[ToolSettings; TOOL_COUNT]> {
+        self.remember_tool_settings_per_document
+            .then_some(self.tool_settings)
+    }
+
+    fn tool_brush_size(&self, tool: Tool) -> usize {
+        self.tool_settings[tool.index()].brush_size.max(1)
+    }
+
+    fn tool_line_thickness(&self, tool: Tool) -> usize {
+        self.tool_settings[tool.index()].line_thickness.max(1)
+    }
+
+    fn max_tool_interaction_size(&self) -> usize {
+        [self.left_tool, self.right_tool]
+            .into_iter()
+            .map(|tool| match tool {
+                Tool::Pencil | Tool::Eraser | Tool::Line => self.tool_brush_size(tool),
+                Tool::Rectangle | Tool::Ellipse => self.tool_line_thickness(tool),
+                _ => 1,
+            })
+            .max()
+            .unwrap_or(1)
+    }
+
+    fn tool_settings_ui(ui: &mut egui::Ui, tool: Tool, settings: &mut ToolSettings) {
+        match tool {
+            Tool::Pencil | Tool::Eraser | Tool::Line => {
+                ui.horizontal(|ui| {
+                    ui.label(if tool == Tool::Line {
+                        "Grosor"
+                    } else {
+                        "Tamaño"
+                    });
+                    let slider_width = (ui.available_width() - 62.0).max(40.0);
+                    ui.add_sized(
+                        Vec2::new(slider_width, 20.0),
+                        egui::Slider::new(&mut settings.brush_size, 1..=32)
+                            .show_value(false)
+                            .clamping(egui::SliderClamping::Edits),
+                    )
+                    .on_hover_text("El deslizador llega a 32 px; usa el número para más");
+                    let response = ui.add(
+                        egui::DragValue::new(&mut settings.brush_size)
+                            .speed(1.0)
+                            .suffix(" px"),
+                    );
+                    if response.changed() {
+                        settings.brush_size = settings.brush_size.max(1);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Forma");
+                    egui::ComboBox::from_id_salt(("brush-shape-selector", tool.index()))
+                        .selected_text(match settings.brush_shape {
+                            BrushShape::Square => "Cuadrado",
+                            BrushShape::Circle => "Círculo",
+                        })
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut settings.brush_shape,
+                                BrushShape::Square,
+                                "Cuadrado",
+                            );
+                            ui.selectable_value(
+                                &mut settings.brush_shape,
+                                BrushShape::Circle,
+                                "Círculo",
+                            );
+                        });
+                });
+            }
+            Tool::Rectangle | Tool::Ellipse => {
+                ui.add(
+                    egui::Slider::new(&mut settings.line_thickness, 1..=16)
+                        .text("Grosor de línea")
+                        .suffix(" px"),
+                );
+            }
+            Tool::Fill
+            | Tool::Picker
+            | Tool::FilledRectangle
+            | Tool::FilledEllipse
+            | Tool::Select => {
+                ui.label(egui::RichText::new("Sin propiedades configurables").weak());
+            }
+        }
+    }
+
     fn open_document_tab(&mut self, project: PixelProject, project_path: String, status: String) {
         let index = self.documents.len();
+        let tool_settings = self.new_document_tool_settings();
         self.documents.push(DrawingDocument {
             project,
             history: History::default(),
@@ -1058,6 +1330,7 @@ impl PixelEditorApp {
             dirty: false,
             zoom: 8.0,
             view_initialized: false,
+            tool_settings,
         });
         self.switch_document(index);
         self.status = status;
@@ -1068,6 +1341,7 @@ impl PixelEditorApp {
             Ok(project) => {
                 let status = format!("Nuevo lienzo de {width} × {height} px");
                 if self.can_replace_active_canvas() {
+                    let tool_settings = self.new_document_tool_settings();
                     self.project = project.clone();
                     self.history = History::default();
                     self.project_path.clear();
@@ -1079,6 +1353,7 @@ impl PixelEditorApp {
                         dirty: false,
                         zoom: 8.0,
                         view_initialized: false,
+                        tool_settings,
                     };
                     self.fit_canvas_requested = true;
                     self.reset_document_view();
@@ -1376,12 +1651,12 @@ impl PixelEditorApp {
         self.onion_texture = None;
     }
 
-    fn mark_brush_changed(&mut self, from: (isize, isize), to: (isize, isize)) {
+    fn mark_brush_changed(&mut self, tool: Tool, from: (isize, isize), to: (isize, isize)) {
         self.dirty = true;
         let Some(region) = brush_damage_region(
             from,
             to,
-            self.brush_size,
+            self.tool_brush_size(tool),
             self.project.width,
             self.project.height,
         ) else {
@@ -1975,49 +2250,26 @@ impl eframe::App for PixelEditorApp {
                             &mut self.color,
                         );
                         ui.separator();
-                        ui.label(egui::RichText::new("PINCEL").small().strong().weak());
-                        ui.horizontal(|ui| {
-                            ui.label("Tamaño");
-                            let slider_width = (ui.available_width() - 62.0).max(40.0);
-                            ui.add_sized(
-                                Vec2::new(slider_width, 20.0),
-                                egui::Slider::new(&mut self.brush_size, 1..=32)
-                                    .show_value(false)
-                                    .clamping(egui::SliderClamping::Edits),
-                            )
-                            .on_hover_text(
-                                "El deslizador llega a 32 px; usa el número o Ctrl + rueda para más",
-                            );
-                            let response = ui.add(
-                                egui::DragValue::new(&mut self.brush_size)
-                                    .speed(1.0)
-                                    .suffix(" px"),
-                            );
-                            if response.changed() {
-                                self.brush_size = self.brush_size.max(1);
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Forma");
-                            egui::ComboBox::from_id_salt("brush-shape-selector")
-                                .selected_text(match self.brush_shape {
-                                    BrushShape::Square => "Cuadrado",
-                                    BrushShape::Circle => "Círculo",
-                                })
-                                .width(ui.available_width())
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut self.brush_shape,
-                                        BrushShape::Square,
-                                        "Cuadrado",
-                                    );
-                                    ui.selectable_value(
-                                        &mut self.brush_shape,
-                                        BrushShape::Circle,
-                                        "Círculo",
-                                    );
+                        ui.label(
+                            egui::RichText::new("AJUSTES DE HERRAMIENTA")
+                                .small()
+                                .strong()
+                                .weak(),
+                        );
+                        for (button_label, tool) in [
+                            ("Botón izquierdo", self.left_tool),
+                            ("Botón derecho", self.right_tool),
+                        ] {
+                            let mut tool_settings = self.tool_settings[tool.index()];
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(button_label).strong());
+                                    ui.label(egui::RichText::new(tool.label()).weak());
                                 });
-                        });
+                                Self::tool_settings_ui(ui, tool, &mut tool_settings);
+                            });
+                            self.tool_settings[tool.index()] = tool_settings;
+                        }
                         ui.separator();
 
                         egui::CollapsingHeader::new("Propiedades")
@@ -2460,6 +2712,9 @@ impl eframe::App for PixelEditorApp {
             .show(ctx, |ui| self.canvas_ui(ui, ctx));
 
         self.settings_window(ctx);
+        let remember_tool_settings_per_document =
+            self.settings_snapshot().remember_tool_settings_per_document;
+        self.sync_tool_settings_mode(remember_tool_settings_per_document);
         self.canvas_dialogs(ctx);
         self.close_confirmation_dialog(ctx);
     }

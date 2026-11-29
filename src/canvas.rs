@@ -86,7 +86,11 @@ impl PixelEditorApp {
         scale: f32,
         hovered_color: Option<Rgba>,
     ) {
-        let brush_size = self.brush_size.max(1);
+        let tool_settings = self.tool_settings[tool.index()];
+        let brush_size = match tool {
+            Tool::Rectangle | Tool::Ellipse => tool_settings.line_thickness.max(1),
+            _ => tool_settings.brush_size.max(1),
+        };
         let base = ToolBase::for_tool(tool, brush_size, hovered_color);
         let offset = (brush_size.saturating_sub(1) / 2) as f32;
         let preview_min = canvas.min
@@ -96,14 +100,14 @@ impl PixelEditorApp {
             );
         let preview = Rect::from_min_size(preview_min, Vec2::splat(brush_size as f32 * scale));
         let stroke = egui::Stroke::new(1.5_f32, base.hover_outline);
-        if self.brush_shape == BrushShape::Circle
+        if tool_settings.brush_shape == BrushShape::Circle
             && brush_size > 1
             && brush_size <= 64
             && scale >= 0.75
         {
             for y in 0..brush_size {
                 for x in 0..brush_size {
-                    if !brush_shape_contains_pixel(x, y, brush_size, BrushShape::Circle) {
+                    if !brush_shape_contains_pixel(x, y, brush_size, tool_settings.brush_shape) {
                         continue;
                     }
                     let left = preview.left() + x as f32 * scale;
@@ -111,12 +115,22 @@ impl PixelEditorApp {
                     let top = preview.top() + y as f32 * scale;
                     let bottom = top + scale;
                     if y == 0
-                        || !brush_shape_contains_pixel(x, y - 1, brush_size, BrushShape::Circle)
+                        || !brush_shape_contains_pixel(
+                            x,
+                            y - 1,
+                            brush_size,
+                            tool_settings.brush_shape,
+                        )
                     {
                         painter.line_segment([Pos2::new(left, top), Pos2::new(right, top)], stroke);
                     }
                     if y + 1 == brush_size
-                        || !brush_shape_contains_pixel(x, y + 1, brush_size, BrushShape::Circle)
+                        || !brush_shape_contains_pixel(
+                            x,
+                            y + 1,
+                            brush_size,
+                            tool_settings.brush_shape,
+                        )
                     {
                         painter.line_segment(
                             [Pos2::new(left, bottom), Pos2::new(right, bottom)],
@@ -124,13 +138,23 @@ impl PixelEditorApp {
                         );
                     }
                     if x == 0
-                        || !brush_shape_contains_pixel(x - 1, y, brush_size, BrushShape::Circle)
+                        || !brush_shape_contains_pixel(
+                            x - 1,
+                            y,
+                            brush_size,
+                            tool_settings.brush_shape,
+                        )
                     {
                         painter
                             .line_segment([Pos2::new(left, top), Pos2::new(left, bottom)], stroke);
                     }
                     if x + 1 == brush_size
-                        || !brush_shape_contains_pixel(x + 1, y, brush_size, BrushShape::Circle)
+                        || !brush_shape_contains_pixel(
+                            x + 1,
+                            y,
+                            brush_size,
+                            tool_settings.brush_shape,
+                        )
                     {
                         painter.line_segment(
                             [Pos2::new(right, top), Pos2::new(right, bottom)],
@@ -139,7 +163,7 @@ impl PixelEditorApp {
                     }
                 }
             }
-        } else if self.brush_shape == BrushShape::Circle && brush_size > 1 {
+        } else if tool_settings.brush_shape == BrushShape::Circle && brush_size > 1 {
             painter.circle_stroke(
                 preview.center(),
                 preview.width().min(preview.height()) * 0.5,
@@ -153,22 +177,24 @@ impl PixelEditorApp {
     fn paint_pixel(&mut self, tool: Tool, position: (usize, usize)) -> bool {
         match tool {
             Tool::Pencil => {
+                let tool_settings = self.tool_settings[tool.index()];
                 self.project.paint_line_with_shape(
                     position,
                     position,
                     Rgba(self.color.to_array()),
-                    self.brush_size,
-                    self.brush_shape,
+                    tool_settings.brush_size,
+                    tool_settings.brush_shape,
                 );
                 true
             }
             Tool::Eraser => {
+                let tool_settings = self.tool_settings[tool.index()];
                 self.project.paint_line_with_shape(
                     position,
                     position,
                     Rgba::TRANSPARENT,
-                    self.brush_size,
-                    self.brush_shape,
+                    tool_settings.brush_size,
+                    tool_settings.brush_shape,
                 );
                 true
             }
@@ -267,14 +293,15 @@ impl PixelEditorApp {
                 | Tool::FilledEllipse
         ) {
             let from = start.unwrap_or(position);
-            let pixels = shape_preview_pixels(
+            let pixels = shape_preview_pixels_with_thickness(
                 tool,
                 from,
                 position,
                 self.project.width,
                 self.project.height,
-                self.brush_size,
-                self.brush_shape,
+                self.tool_settings[tool.index()].brush_size,
+                self.tool_settings[tool.index()].brush_shape,
+                self.tool_settings[tool.index()].line_thickness,
             );
             let color = shape_preview_color(tool);
             for (from, to) in shape_preview_outline_edges(&pixels) {
@@ -367,7 +394,13 @@ impl PixelEditorApp {
                 let (steps, remainder) =
                     accumulate_brush_scroll(self.brush_scroll_remainder, wheel_input.brush_delta);
                 self.brush_scroll_remainder = remainder;
-                self.brush_size = adjust_brush_size_by_steps(self.brush_size, steps);
+                adjust_button_tool_settings_for_wheel(
+                    &mut self.tool_settings,
+                    self.left_tool,
+                    self.right_tool,
+                    settings.brush_wheel_target,
+                    steps,
+                );
             }
             if wheel_input.pan_delta != Vec2::ZERO {
                 self.canvas_pan += wheel_input.pan_delta;
@@ -425,7 +458,8 @@ impl PixelEditorApp {
             self.canvas_pan.y.clamp(-pan_limit.y, pan_limit.y),
         );
         let rect = Rect::from_center_size(viewport.center() + self.canvas_pan, size);
-        let interaction_rect = canvas_interaction_rect(rect, viewport, self.brush_size, scale);
+        let interaction_rect =
+            canvas_interaction_rect(rect, viewport, self.max_tool_interaction_size(), scale);
         let response = ui.interact(
             interaction_rect,
             ui.id().with("pixel-canvas"),
@@ -656,16 +690,17 @@ impl PixelEditorApp {
                         } else {
                             Rgba(self.color.to_array())
                         };
+                        let tool_settings = self.tool_settings[tool.index()];
                         if self.stroke_edit_started
                             && self.project.paint_line_signed_with_shape(
                                 position,
                                 position,
                                 color,
-                                self.brush_size,
-                                self.brush_shape,
+                                tool_settings.brush_size,
+                                tool_settings.brush_shape,
                             )
                         {
-                            self.mark_brush_changed(position, position);
+                            self.mark_brush_changed(tool, position, position);
                         }
                     }
                 } else if let Some(position) = canvas_position {
@@ -714,16 +749,17 @@ impl PixelEditorApp {
                         } else {
                             Rgba(self.color.to_array())
                         };
+                        let tool_settings = self.tool_settings[tool.index()];
                         if self.stroke_edit_started
                             && self.project.paint_line_signed_with_shape(
                                 last,
                                 position,
                                 color,
-                                self.brush_size,
-                                self.brush_shape,
+                                tool_settings.brush_size,
+                                tool_settings.brush_shape,
                             )
                         {
-                            self.mark_brush_changed(last, position);
+                            self.mark_brush_changed(tool, last, position);
                         }
                         self.last_brush_pixel = Some(position);
                     }
@@ -771,14 +807,16 @@ impl PixelEditorApp {
                     | Tool::FilledRectangle
                     | Tool::Ellipse
                     | Tool::FilledEllipse => {
-                        let pixels = rasterized_shape_pixels(
+                        let tool_settings = self.tool_settings[tool.index()];
+                        let pixels = rasterized_shape_pixels_with_thickness(
                             tool,
                             start,
                             position,
                             self.project.width,
                             self.project.height,
-                            self.brush_size,
-                            self.brush_shape,
+                            tool_settings.brush_size,
+                            tool_settings.brush_shape,
+                            tool_settings.line_thickness,
                         );
                         if !pixels.is_empty() {
                             self.project.begin_edit(&mut self.history);

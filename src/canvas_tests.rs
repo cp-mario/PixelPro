@@ -220,6 +220,28 @@ fn closing_another_clean_tab_keeps_the_active_document() {
 }
 
 #[test]
+fn tool_settings_are_restored_per_document_only_when_enabled() {
+    let mut app = PixelEditorApp::default();
+    let pencil_index = Tool::Pencil.index();
+    app.tool_settings[pencil_index].brush_size = 3;
+    app.sync_tool_settings_mode(true);
+
+    let second = PixelProject::new(16, 8).unwrap();
+    app.open_document_tab(second, String::new(), "Segundo".to_owned());
+    app.tool_settings[pencil_index].brush_size = 5;
+
+    app.switch_document(0);
+    assert_eq!(app.tool_settings[pencil_index].brush_size, 3);
+
+    app.switch_document(1);
+    assert_eq!(app.tool_settings[pencil_index].brush_size, 5);
+
+    app.sync_tool_settings_mode(false);
+    app.switch_document(0);
+    assert_eq!(app.tool_settings[pencil_index].brush_size, 5);
+}
+
+#[test]
 fn restoring_all_settings_keeps_the_settings_window_open() {
     let mut settings = EditorSettings {
         show_settings: true,
@@ -439,7 +461,7 @@ fn brush_cursor_contrasts_with_the_hovered_pixel_only_at_one_pixel_size() {
 }
 
 #[test]
-fn alt_scroll_accumulates_partial_events_into_brush_size_steps() {
+fn ctrl_scroll_accumulates_partial_events_into_brush_size_steps() {
     assert_eq!(accumulate_brush_scroll(0.0, 10.0), (0, 10.0));
     assert_eq!(accumulate_brush_scroll(10.0, 30.0), (1, 0.0));
     assert_eq!(accumulate_brush_scroll(0.0, -40.0), (-1, 0.0));
@@ -465,7 +487,7 @@ fn alt_scroll_accumulates_partial_events_into_brush_size_steps() {
 }
 
 #[test]
-fn ctrl_wheel_zooms_and_alt_wheel_changes_brush_size() {
+fn ctrl_wheel_changes_brush_size_and_alt_wheel_zooms() {
     let event = egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(0.0, 120.0),
@@ -474,8 +496,8 @@ fn ctrl_wheel_zooms_and_alt_wheel_changes_brush_size() {
     assert_eq!(
         canvas_wheel_input(&[event], false),
         CanvasWheelInput {
-            zoom_delta: 120.0,
-            brush_delta: 0.0,
+            zoom_delta: 0.0,
+            brush_delta: BRUSH_SCROLL_STEP,
             pan_delta: Vec2::ZERO,
         }
     );
@@ -488,11 +510,99 @@ fn ctrl_wheel_zooms_and_alt_wheel_changes_brush_size() {
     assert_eq!(
         canvas_wheel_input(&[event_with_alt], false),
         CanvasWheelInput {
+            zoom_delta: 120.0,
+            brush_delta: 0.0,
+            pan_delta: Vec2::ZERO,
+        }
+    );
+
+    let event_without_modifier = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, 120.0),
+        modifiers: egui::Modifiers::NONE,
+    };
+    assert_eq!(
+        canvas_wheel_input(&[event_without_modifier], true),
+        CanvasWheelInput {
             zoom_delta: 0.0,
             brush_delta: BRUSH_SCROLL_STEP,
             pan_delta: Vec2::ZERO,
         }
     );
+}
+
+#[test]
+fn ctrl_wheel_adjusts_the_selected_button_tools_once() {
+    assert_eq!(
+        EditorSettings::default().brush_wheel_target,
+        BrushWheelTarget::Both
+    );
+
+    let mut settings = [ToolSettings::default(); TOOL_COUNT];
+    adjust_button_tool_settings_for_wheel(
+        &mut settings,
+        Tool::Pencil,
+        Tool::Eraser,
+        BrushWheelTarget::Both,
+        1,
+    );
+    assert_eq!(settings[Tool::Pencil.index()].brush_size, 2);
+    assert_eq!(settings[Tool::Eraser.index()].brush_size, 2);
+
+    settings = [ToolSettings::default(); TOOL_COUNT];
+    adjust_button_tool_settings_for_wheel(
+        &mut settings,
+        Tool::Pencil,
+        Tool::Eraser,
+        BrushWheelTarget::Left,
+        1,
+    );
+    assert_eq!(settings[Tool::Pencil.index()].brush_size, 2);
+    assert_eq!(settings[Tool::Eraser.index()].brush_size, 1);
+
+    settings = [ToolSettings::default(); TOOL_COUNT];
+    adjust_button_tool_settings_for_wheel(
+        &mut settings,
+        Tool::Pencil,
+        Tool::Eraser,
+        BrushWheelTarget::Right,
+        1,
+    );
+    assert_eq!(settings[Tool::Pencil.index()].brush_size, 1);
+    assert_eq!(settings[Tool::Eraser.index()].brush_size, 2);
+
+    settings = [ToolSettings::default(); TOOL_COUNT];
+    adjust_button_tool_settings_for_wheel(
+        &mut settings,
+        Tool::Pencil,
+        Tool::Pencil,
+        BrushWheelTarget::Both,
+        1,
+    );
+    assert_eq!(settings[Tool::Pencil.index()].brush_size, 2);
+}
+
+#[test]
+fn ctrl_wheel_increases_both_assigned_tool_sizes_by_default() {
+    let context = egui::Context::default();
+    let mut app = PixelEditorApp::default();
+    run_canvas_input_frame(&context, &mut app, Vec::new());
+
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(Pos2::new(200.0, 200.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 120.0),
+                modifiers: egui::Modifiers::CTRL,
+            },
+        ],
+    );
+
+    assert_eq!(app.tool_settings[Tool::Pencil.index()].brush_size, 2);
+    assert_eq!(app.tool_settings[Tool::Eraser.index()].brush_size, 2);
 }
 
 #[test]
@@ -705,6 +815,47 @@ fn ellipse_outline_stays_one_pixel_thick_as_it_grows() {
     assert!(ellipse.contains(&(20, 0)));
     assert!(!ellipse.contains(&(20, 1)));
     assert!(!ellipse.contains(&(20, 20)));
+}
+
+#[test]
+fn ellipse_outline_thickness_is_configurable_without_filling_its_center() {
+    let thin = rasterized_shape_pixels_with_thickness(
+        Tool::Ellipse,
+        (2, 2),
+        (10, 10),
+        13,
+        13,
+        1,
+        BrushShape::Square,
+        1,
+    );
+    let thick = rasterized_shape_pixels_with_thickness(
+        Tool::Ellipse,
+        (2, 2),
+        (10, 10),
+        13,
+        13,
+        1,
+        BrushShape::Square,
+        3,
+    );
+
+    assert!(thick.len() > thin.len());
+    assert!(thick.contains(&(6, 2)));
+    assert!(!thick.contains(&(6, 6)));
+    assert_eq!(
+        shape_preview_pixels_with_thickness(
+            Tool::Ellipse,
+            (2, 2),
+            (10, 10),
+            13,
+            13,
+            1,
+            BrushShape::Square,
+            3,
+        ),
+        thick
+    );
 }
 
 #[test]
