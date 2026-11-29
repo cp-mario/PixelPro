@@ -345,6 +345,16 @@ fn rasterized_shape_pixels(
             let right = from.0.max(to.0) as i128;
             let top = from.1.min(to.1) as i128;
             let bottom = from.1.max(to.1) as i128;
+            let shape_width = right - left + 1;
+            let shape_height = bottom - top + 1;
+            if tool == Tool::Ellipse
+                && (shape_width * 2 <= shape_height || shape_height * 2 <= shape_width)
+            {
+                pixels.extend(rasterized_narrow_ellipse_outline(
+                    left, top, right, bottom, width, height,
+                ));
+                return pixels;
+            }
             let center_x = (left as f32 + right as f32) / 2.0;
             let center_y = (top as f32 + bottom as f32) / 2.0;
             let radius_x = ((right - left + 1) as f32 / 2.0).max(0.5);
@@ -370,6 +380,115 @@ fn rasterized_shape_pixels(
         _ => {}
     }
     pixels
+}
+
+fn rasterized_narrow_ellipse_outline(
+    left: i128,
+    top: i128,
+    right: i128,
+    bottom: i128,
+    canvas_width: usize,
+    canvas_height: usize,
+) -> Vec<(usize, usize)> {
+    let center_x = (left as f64 + right as f64) / 2.0;
+    let center_y = (top as f64 + bottom as f64) / 2.0;
+    let radius_x = (right - left) as f64 / 2.0;
+    let radius_y = (bottom - top) as f64 / 2.0;
+    let mut pixels = Vec::new();
+
+    if right - left <= bottom - top {
+        let first_y = top.max(0);
+        let last_y = bottom.min(canvas_height as i128 - 1);
+        if first_y <= last_y {
+            for y in first_y..=last_y {
+                let normalized_y = if radius_y == 0.0 {
+                    0.0
+                } else {
+                    (y as f64 - center_y) / radius_y
+                };
+                let horizontal_radius =
+                    radius_x * (1.0 - normalized_y * normalized_y).max(0.0).sqrt();
+                append_nearest_ellipse_pixels(
+                    &mut pixels,
+                    center_x - horizontal_radius,
+                    y,
+                    true,
+                    canvas_width,
+                    canvas_height,
+                );
+                append_nearest_ellipse_pixels(
+                    &mut pixels,
+                    center_x + horizontal_radius,
+                    y,
+                    true,
+                    canvas_width,
+                    canvas_height,
+                );
+            }
+        }
+    } else {
+        let first_x = left.max(0);
+        let last_x = right.min(canvas_width as i128 - 1);
+        if first_x <= last_x {
+            for x in first_x..=last_x {
+                let normalized_x = if radius_x == 0.0 {
+                    0.0
+                } else {
+                    (x as f64 - center_x) / radius_x
+                };
+                let vertical_radius =
+                    radius_y * (1.0 - normalized_x * normalized_x).max(0.0).sqrt();
+                append_nearest_ellipse_pixels(
+                    &mut pixels,
+                    center_y - vertical_radius,
+                    x,
+                    false,
+                    canvas_width,
+                    canvas_height,
+                );
+                append_nearest_ellipse_pixels(
+                    &mut pixels,
+                    center_y + vertical_radius,
+                    x,
+                    false,
+                    canvas_width,
+                    canvas_height,
+                );
+            }
+        }
+    }
+
+    pixels.sort_unstable_by_key(|&(x, y)| (y, x));
+    pixels.dedup();
+    pixels
+}
+
+fn append_nearest_ellipse_pixels(
+    pixels: &mut Vec<(usize, usize)>,
+    coordinate: f64,
+    fixed_coordinate: i128,
+    vertical_scan: bool,
+    canvas_width: usize,
+    canvas_height: usize,
+) {
+    let lower = coordinate.floor() as i128;
+    let fraction = coordinate - lower as f64;
+    let candidates = if (fraction - 0.5).abs() < f64::EPSILON * 4.0 {
+        [Some(lower), Some(lower + 1)]
+    } else {
+        [Some(coordinate.round() as i128), None]
+    };
+
+    for candidate in candidates.into_iter().flatten() {
+        let (x, y) = if vertical_scan {
+            (candidate, fixed_coordinate)
+        } else {
+            (fixed_coordinate, candidate)
+        };
+        if x >= 0 && y >= 0 && x < canvas_width as i128 && y < canvas_height as i128 {
+            pixels.push((x as usize, y as usize));
+        }
+    }
 }
 
 fn shape_preview_pixels(

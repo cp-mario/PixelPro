@@ -357,6 +357,9 @@ fn paint_tool_icon(painter: &egui::Painter, button: Rect, label: &str, color: Co
         "Elipse" => {
             painter.circle_stroke(center, 8.0, stroke);
         }
+        "Círculo relleno" => {
+            painter.circle_filled(center, 7.0, color);
+        }
         _ => {}
     }
 }

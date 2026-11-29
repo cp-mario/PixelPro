@@ -708,6 +708,17 @@ fn ellipse_outline_stays_one_pixel_thick_as_it_grows() {
 }
 
 #[test]
+fn narrow_ellipse_outline_keeps_its_tips_connected() {
+    let ellipse =
+        rasterized_shape_pixels(Tool::Ellipse, (1, 0), (2, 12), 4, 13, 1, BrushShape::Square);
+
+    assert!(ellipse.contains(&(1, 0)));
+    assert!(ellipse.contains(&(2, 0)));
+    assert!(ellipse.contains(&(1, 12)));
+    assert!(ellipse.contains(&(2, 12)));
+}
+
+#[test]
 fn filled_ellipse_covers_its_interior_and_clips_to_the_canvas() {
     let pixels = rasterized_shape_pixels(
         Tool::FilledEllipse,
