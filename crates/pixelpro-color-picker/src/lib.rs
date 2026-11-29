@@ -52,6 +52,7 @@ pub fn tool_button(
     right_selected: bool,
     label: &str,
     shortcut: &str,
+    extra_hint: Option<&str>,
 ) -> Option<egui::PointerButton> {
     let response = ui.add_sized(
         Vec2::new(50.0, 34.0),
@@ -97,10 +98,11 @@ pub fn tool_button(
     } else {
         None
     };
-    let tooltip = if shortcut.is_empty() {
-        format!("{label} · clic izq./der. para asignar")
-    } else {
-        format!("{label}  ·  {shortcut} · clic izq./der. para asignar")
+    let tooltip = match (shortcut.is_empty(), extra_hint) {
+        (true, Some(hint)) => format!("{label} · {hint}"),
+        (false, Some(hint)) => format!("{label} · {shortcut} · {hint}"),
+        (true, None) => label.to_owned(),
+        (false, None) => format!("{label} · {shortcut}"),
     };
     response.on_hover_text(tooltip);
     clicked_button

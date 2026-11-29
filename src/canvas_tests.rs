@@ -299,6 +299,30 @@ fn mouse_buttons_assign_tools_independently() {
 }
 
 #[test]
+fn quick_middle_click_requires_a_short_stationary_press() {
+    assert!(is_quick_middle_click(Duration::from_millis(100), 0.0));
+    assert!(is_quick_middle_click(Duration::from_millis(250), 4.0));
+    assert!(!is_quick_middle_click(Duration::from_millis(251), 0.0));
+    assert!(!is_quick_middle_click(Duration::from_millis(100), 4.1));
+}
+
+#[test]
+fn eyedropper_samples_the_visible_composite() {
+    let mut app = PixelEditorApp::default();
+    let visible_color = Rgba::new(35, 125, 210, 255);
+    app.project.set_pixel(0, 0, visible_color);
+    app.project.add_layer(&mut app.history);
+    assert_eq!(app.project.pixel(0, 0), Rgba::TRANSPARENT);
+
+    app.pick_color_at((0, 0));
+
+    assert_eq!(
+        app.color,
+        Color32::from_rgba_unmultiplied(35, 125, 210, 255)
+    );
+}
+
+#[test]
 fn checkerboard_is_averaged_only_when_tiles_are_too_small() {
     assert!(checkerboard_needs_downsampling(0.5, 1));
     assert!(!checkerboard_needs_downsampling(1.0, 2));

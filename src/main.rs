@@ -24,6 +24,7 @@ const CANVAS_FIT_MARGIN: f32 = 32.0;
 const MIN_CANVAS_FIT_MARGIN: f32 = 4.0;
 const MIN_CHECKER_SCREEN_SIZE: f32 = 1.25;
 const BRUSH_SCROLL_STEP: f32 = 40.0;
+const MIDDLE_CLICK_MAX_DISTANCE: f32 = 4.0;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
@@ -200,6 +201,10 @@ fn accumulate_brush_scroll(remainder: f32, scroll_y: f32) -> (i32, f32) {
     (steps, total - steps as f32 * BRUSH_SCROLL_STEP)
 }
 
+fn is_quick_middle_click(duration: Duration, distance: f32) -> bool {
+    duration <= Duration::from_millis(250) && distance <= MIDDLE_CLICK_MAX_DISTANCE
+}
+
 fn normalized_brush_wheel_delta(unit: egui::MouseWheelUnit, delta_y: f32) -> f32 {
     match unit {
         egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page => {
@@ -339,6 +344,13 @@ enum Tool {
     Tile,
 }
 
+struct MiddleClick {
+    started_at: Instant,
+    start_position: Pos2,
+    pixel: (usize, usize),
+    moved: bool,
+}
+
 #[derive(Clone, PartialEq)]
 struct EditorSettings {
     tile_size: usize,
@@ -411,6 +423,7 @@ struct PixelEditorApp {
     zoom: f32,
     canvas_pan: Vec2,
     canvas_panning: bool,
+    middle_click: Option<MiddleClick>,
     fit_canvas_requested: bool,
     canvas_width: usize,
     canvas_height: usize,
@@ -471,6 +484,7 @@ impl Default for PixelEditorApp {
             zoom: 8.0,
             canvas_pan: Vec2::ZERO,
             canvas_panning: false,
+            middle_click: None,
             fit_canvas_requested: true,
             canvas_width: 64,
             canvas_height: 64,
@@ -1013,6 +1027,7 @@ impl eframe::App for PixelEditorApp {
                             self.right_tool == tool,
                             label,
                             shortcut,
+                            (tool == Tool::Picker).then_some("rueda: clic rápido"),
                         ) {
                             assign_tool_to_button(
                                 &mut self.left_tool,

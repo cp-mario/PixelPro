@@ -107,12 +107,7 @@ impl PixelEditorApp {
                 }
             }
             Tool::Picker => {
-                self.color = Color32::from_rgba_unmultiplied(
-                    self.project.pixel(position.0, position.1).0[0],
-                    self.project.pixel(position.0, position.1).0[1],
-                    self.project.pixel(position.0, position.1).0[2],
-                    self.project.pixel(position.0, position.1).0[3],
-                );
+                self.pick_color_at(position);
                 false
             }
             Tool::Tile => {
@@ -133,6 +128,14 @@ impl PixelEditorApp {
                 false
             }
         }
+    }
+
+    pub(super) fn pick_color_at(&mut self, position: (usize, usize)) {
+        let pixel =
+            self.project
+                .composite_pixel(self.project.current_frame, position.0, position.1);
+        self.color =
+            Color32::from_rgba_unmultiplied(pixel.0[0], pixel.0[1], pixel.0[2], pixel.0[3]);
     }
 
     fn paint_tool_preview(
@@ -316,7 +319,9 @@ impl PixelEditorApp {
             secondary_pressed,
             secondary_down,
             secondary_released,
+            middle_pressed,
             middle_down,
+            middle_released,
             space_down,
             pointer_delta,
             wheel_input,
@@ -331,7 +336,9 @@ impl PixelEditorApp {
                 input
                     .pointer
                     .button_released(egui::PointerButton::Secondary),
+                input.pointer.button_pressed(egui::PointerButton::Middle),
                 input.pointer.button_down(egui::PointerButton::Middle),
+                input.pointer.button_released(egui::PointerButton::Middle),
                 input.key_down(egui::Key::Space),
                 input.pointer.delta(),
                 canvas_wheel_input(&input.events, input.modifiers.ctrl),
@@ -519,6 +526,42 @@ impl PixelEditorApp {
         };
         let pointer_pixel = canvas_pointer.and_then(pixel_at);
         let brush_position = brush_pixel_at_pointer(canvas_pointer, viewport, rect, scale);
+        if middle_pressed {
+            self.middle_click = canvas_pointer
+                .zip(pointer_pixel)
+                .map(|(start_position, pixel)| MiddleClick {
+                    started_at: Instant::now(),
+                    start_position,
+                    pixel,
+                    moved: false,
+                });
+        }
+        if middle_down {
+            if let Some(click) = self.middle_click.as_mut() {
+                if pointer_pos.is_some_and(|position| {
+                    position.distance(click.start_position) > MIDDLE_CLICK_MAX_DISTANCE
+                }) {
+                    click.moved = true;
+                }
+            }
+        }
+        if middle_released {
+            if let Some(click) = self.middle_click.take() {
+                let distance = pointer_pos
+                    .map(|position| position.distance(click.start_position))
+                    .unwrap_or(f32::INFINITY);
+                if !click.moved
+                    && is_quick_middle_click(
+                        Instant::now().duration_since(click.started_at),
+                        distance,
+                    )
+                {
+                    self.pick_color_at(click.pixel);
+                }
+            }
+        } else if !middle_down && !middle_pressed {
+            self.middle_click = None;
+        }
         if pan_active && primary_down {
             if let Some(position) = pointer_pixel {
                 self.last_pixel = Some(position);
