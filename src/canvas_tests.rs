@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn switching_drawings_restores_canvas_history_and_dirty_state() {
+    let mut app = PixelEditorApp::default();
+    let color = Rgba::new(240, 40, 30, 255);
+    app.project.begin_edit(&mut app.history);
+    app.project.set_pixel(2, 3, color);
+    app.dirty = true;
+
+    app.open_document_tab(
+        PixelProject::new(16, 8).unwrap(),
+        String::new(),
+        "Nuevo dibujo".to_owned(),
+    );
+    assert_eq!((app.project.width, app.project.height), (16, 8));
+    assert_eq!(app.project.pixel(2, 3), Rgba::TRANSPARENT);
+
+    app.switch_document(0);
+    assert_eq!((app.project.width, app.project.height), (64, 64));
+    assert_eq!(app.project.pixel(2, 3), color);
+    assert!(app.dirty);
+    assert!(app.project.undo(&mut app.history));
+    assert_eq!(app.project.pixel(2, 3), Rgba::TRANSPARENT);
+    assert!(app.project.redo(&mut app.history));
+    assert_eq!(app.project.pixel(2, 3), color);
+
+    app.switch_document(1);
+    assert_eq!((app.project.width, app.project.height), (16, 8));
+    assert_eq!(app.project.pixel(2, 3), Rgba::TRANSPARENT);
+}
+
+#[test]
 fn restoring_all_settings_keeps_the_settings_window_open() {
     let mut settings = EditorSettings {
         show_settings: true,

@@ -65,8 +65,14 @@ impl PixelEditorApp {
                 .add_filter("Proyecto PixelPro", &["ppr"])
                 .pick_file()
             {
-                self.project_path = path.to_string_lossy().into_owned();
-                self.load_project();
+                match pixelpro_formats::load_project(&path) {
+                    Ok(project) => self.open_document_tab(
+                        project,
+                        path.to_string_lossy().into_owned(),
+                        format!("Proyecto abierto: {}", path.display()),
+                    ),
+                    Err(error) => self.status = format!("Error al abrir: {error}"),
+                }
             }
         }
 
@@ -199,26 +205,6 @@ impl PixelEditorApp {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn load_project(&mut self) {
-        match pixelpro_formats::load_project(Path::new(&self.project_path)) {
-            Ok(project) => {
-                self.canvas_width = project.width;
-                self.canvas_height = project.height;
-                self.project = project;
-                self.history = History::default();
-                self.dirty = false;
-                self.canvas_texture = None;
-                self.onion_texture = None;
-                self.selection = None;
-                self.clipboard = None;
-                self.active_tile = 0;
-                self.status = format!("Proyecto abierto: {}", self.project_path);
-            }
-            Err(error) => self.status = format!("Error al abrir: {error}"),
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     fn export_png(&mut self) {
         match pixelpro_formats::export_png(
             &self.project,
@@ -246,19 +232,11 @@ impl PixelEditorApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn import_aseprite(&mut self) {
         match pixelpro_formats::import_aseprite(Path::new(&self.aseprite_path)) {
-            Ok(project) => {
-                self.canvas_width = project.width;
-                self.canvas_height = project.height;
-                self.project = project;
-                self.history = History::default();
-                self.dirty = false;
-                self.canvas_texture = None;
-                self.onion_texture = None;
-                self.selection = None;
-                self.clipboard = None;
-                self.active_tile = 0;
-                self.status = format!("Aseprite importado: {}", self.aseprite_path);
-            }
+            Ok(project) => self.open_document_tab(
+                project,
+                String::new(),
+                format!("Aseprite importado: {}", self.aseprite_path),
+            ),
             Err(error) => self.status = format!("Error al importar Aseprite: {error}"),
         }
     }

@@ -383,6 +383,13 @@ struct MiddleClick {
     moved: bool,
 }
 
+struct DrawingDocument {
+    project: PixelProject,
+    history: History,
+    project_path: String,
+    dirty: bool,
+}
+
 #[derive(Clone, PartialEq)]
 struct EditorSettings {
     tile_size: usize,
@@ -443,6 +450,8 @@ fn restore_all_settings(settings: &mut EditorSettings) {
 struct PixelEditorApp {
     project: PixelProject,
     history: History,
+    documents: Vec<DrawingDocument>,
+    active_document: usize,
     left_tool: Tool,
     right_tool: Tool,
     stroke_tool: Option<Tool>,
@@ -459,6 +468,8 @@ struct PixelEditorApp {
     fit_canvas_requested: bool,
     canvas_width: usize,
     canvas_height: usize,
+    show_new_canvas_dialog: bool,
+    show_resize_canvas_dialog: bool,
     project_path: String,
     #[cfg(not(target_arch = "wasm32"))]
     export_path: String,
@@ -500,10 +511,18 @@ impl Default for PixelEditorApp {
     fn default() -> Self {
         #[cfg(target_arch = "wasm32")]
         let (browser_file_sender, browser_file_receiver) = std::sync::mpsc::channel();
+        let project = PixelProject::new(64, 64).expect("dimensiones predeterminadas válidas");
 
         Self {
-            project: PixelProject::new(64, 64).expect("dimensiones predeterminadas válidas"),
+            project: project.clone(),
             history: History::default(),
+            documents: vec![DrawingDocument {
+                project,
+                history: History::default(),
+                project_path: String::new(),
+                dirty: false,
+            }],
+            active_document: 0,
             left_tool: Tool::Pencil,
             right_tool: Tool::Eraser,
             stroke_tool: None,
@@ -520,6 +539,8 @@ impl Default for PixelEditorApp {
             fit_canvas_requested: true,
             canvas_width: 64,
             canvas_height: 64,
+            show_new_canvas_dialog: false,
+            show_resize_canvas_dialog: false,
             project_path: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             export_path: String::new(),
@@ -560,6 +581,185 @@ impl Default for PixelEditorApp {
 }
 
 impl PixelEditorApp {
+    fn switch_document(&mut self, index: usize) {
+        if index >= self.documents.len() || index == self.active_document {
+            return;
+        }
+
+        let previous_index = self.active_document;
+        {
+            let previous = &mut self.documents[previous_index];
+            std::mem::swap(&mut self.project, &mut previous.project);
+            std::mem::swap(&mut self.history, &mut previous.history);
+            std::mem::swap(&mut self.project_path, &mut previous.project_path);
+            std::mem::swap(&mut self.dirty, &mut previous.dirty);
+        }
+        {
+            let next = &mut self.documents[index];
+            std::mem::swap(&mut self.project, &mut next.project);
+            std::mem::swap(&mut self.history, &mut next.history);
+            std::mem::swap(&mut self.project_path, &mut next.project_path);
+            std::mem::swap(&mut self.dirty, &mut next.dirty);
+        }
+
+        self.active_document = index;
+        self.canvas_width = self.project.width;
+        self.canvas_height = self.project.height;
+        self.canvas_texture = None;
+        self.canvas_texture_dirty = false;
+        self.canvas_texture_dirty_region = None;
+        self.onion_texture = None;
+        self.selection = None;
+        self.clipboard = None;
+        self.active_tile = 0;
+        self.last_pixel = None;
+        self.last_brush_pixel = None;
+        self.stroke_start = None;
+        self.canvas_pan = Vec2::ZERO;
+        self.fit_canvas_requested = true;
+        self.playing = false;
+        self.stop_audio();
+        self.status = format!("Dibujo activo: {}", self.project.name);
+    }
+
+    fn open_document_tab(
+        &mut self,
+        project: PixelProject,
+        project_path: String,
+        status: String,
+    ) {
+        let index = self.documents.len();
+        self.documents.push(DrawingDocument {
+            project,
+            history: History::default(),
+            project_path,
+            dirty: false,
+        });
+        self.switch_document(index);
+        self.status = status;
+    }
+
+    fn create_new_canvas(&mut self, width: usize, height: usize) {
+        match PixelProject::new(width, height) {
+            Ok(project) => self.open_document_tab(
+                project,
+                String::new(),
+                format!("Nuevo lienzo de {width} × {height} px"),
+            ),
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn resize_active_canvas(&mut self, width: usize, height: usize) {
+        if width == self.project.width && height == self.project.height {
+            self.status = "El lienzo ya tiene ese tamaño".to_owned();
+            return;
+        }
+
+        self.project.begin_edit(&mut self.history);
+        match self.project.resize_canvas(width, height) {
+            Ok(()) => {
+                self.canvas_width = width;
+                self.canvas_height = height;
+                self.canvas_texture = None;
+                self.selection = None;
+                self.fit_canvas_requested = true;
+                self.mark_changed();
+                self.status = format!("Lienzo redimensionado a {width} × {height} px");
+            }
+            Err(error) => self.status = error,
+        }
+    }
+
+    fn canvas_dialogs(&mut self, ctx: &egui::Context) {
+        if self.show_new_canvas_dialog {
+            let mut open = self.show_new_canvas_dialog;
+            let mut create = false;
+            let mut cancel = false;
+            egui::Window::new("Nuevo lienzo")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Ancho");
+                        ui.add(
+                            egui::DragValue::new(&mut self.canvas_width)
+                                .range(1..=pixelpro_core::MAX_DIMENSION)
+                                .suffix(" px"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Alto");
+                        ui.add(
+                            egui::DragValue::new(&mut self.canvas_height)
+                                .range(1..=pixelpro_core::MAX_DIMENSION)
+                                .suffix(" px"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Crear lienzo").clicked() {
+                            create = true;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if cancel {
+                open = false;
+            }
+            self.show_new_canvas_dialog = open && !create;
+            if create {
+                self.create_new_canvas(self.canvas_width, self.canvas_height);
+            }
+        }
+
+        if self.show_resize_canvas_dialog {
+            let mut open = self.show_resize_canvas_dialog;
+            let mut resize = false;
+            let mut cancel = false;
+            egui::Window::new("Redimensionar lienzo")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Ancho");
+                        ui.add(
+                            egui::DragValue::new(&mut self.canvas_width)
+                                .range(1..=pixelpro_core::MAX_DIMENSION)
+                                .suffix(" px"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Alto");
+                        ui.add(
+                            egui::DragValue::new(&mut self.canvas_height)
+                                .range(1..=pixelpro_core::MAX_DIMENSION)
+                                .suffix(" px"),
+                        );
+                    });
+                    ui.label("El contenido conserva su esquina superior izquierda; al reducir, se recorta.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Aplicar").clicked() {
+                            resize = true;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if cancel {
+                open = false;
+            }
+            self.show_resize_canvas_dialog = open && !resize;
+            if resize {
+                self.resize_active_canvas(self.canvas_width, self.canvas_height);
+            }
+        }
+    }
+
     fn settings_snapshot(&self) -> EditorSettings {
         self.settings
             .lock()
@@ -767,6 +967,36 @@ impl eframe::App for PixelEditorApp {
                     );
                     ui.separator();
                     ui.menu_button("Archivo", |ui| {
+                        ui.menu_button("Nuevo", |ui| {
+                            for (label, width, height) in [
+                                ("Icono pequeño", 16, 16),
+                                ("Icono", 32, 32),
+                                ("Lienzo", 64, 64),
+                                ("Retrato", 128, 128),
+                                ("Grande", 256, 256),
+                                ("Paisaje", 320, 180),
+                                ("HD", 640, 360),
+                            ] {
+                                if ui.button(format!("{label} · {width} × {height}")).clicked() {
+                                    self.create_new_canvas(width, height);
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button("Tamaño personalizado…").clicked() {
+                                self.canvas_width = 64;
+                                self.canvas_height = 64;
+                                self.show_new_canvas_dialog = true;
+                                ui.close_menu();
+                            }
+                        });
+                        if ui.button("Redimensionar lienzo…").clicked() {
+                            self.canvas_width = self.project.width;
+                            self.canvas_height = self.project.height;
+                            self.show_resize_canvas_dialog = true;
+                            ui.close_menu();
+                        }
+                        ui.separator();
                         if ui.button("Abrir proyecto…").clicked() {
                             self.open_project_dialog(ctx);
                         }
@@ -944,108 +1174,40 @@ impl eframe::App for PixelEditorApp {
                 };
                 #[cfg(target_arch = "wasm32")]
                 let _ = toolbar_row;
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("PROYECTO").small().strong().weak());
-                    if ui.small_button("Abrir").clicked() {
-                        self.open_project_dialog(ctx);
-                    }
-                    if ui.small_button("Guardar").clicked() {
-                        self.save_project(ctx);
-                    }
+                if self.documents.len() > 1 {
                     ui.separator();
-                    ui.label(egui::RichText::new("LIENZO").small().strong().weak());
-                    ui.add(
-                        egui::DragValue::new(&mut self.canvas_width)
-                            .range(1..=pixelpro_core::MAX_DIMENSION)
-                            .prefix("W "),
-                    );
-                    ui.label("×");
-                    ui.add(
-                        egui::DragValue::new(&mut self.canvas_height)
-                            .range(1..=pixelpro_core::MAX_DIMENSION)
-                            .prefix("H "),
-                    );
-                    if ui.small_button("Nuevo lienzo").clicked() {
-                        match PixelProject::new(self.canvas_width, self.canvas_height) {
-                            Ok(project) => {
-                                self.project = project;
-                                self.history = History::default();
-                                self.canvas_texture = None;
-                                self.onion_texture = None;
-                                self.selection = None;
-                                self.active_tile = 0;
-                                self.dirty = false;
-                                self.fit_canvas_requested = true;
-                                self.status = format!(
-                                    "Nuevo lienzo de {} × {} px",
-                                    self.canvas_width, self.canvas_height
-                                );
-                            }
-                            Err(error) => self.status = error,
-                        }
-                    }
-                    ui.separator();
-                    ui.label(egui::RichText::new("PINCEL").small().strong().weak());
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.brush_size, 1..=32)
-                                .show_value(false)
-                                .clamping(egui::SliderClamping::Edits),
-                        )
-                        .on_hover_text(
-                            "El deslizador llega a 32 px; usa el número o Ctrl + rueda para más",
-                        );
-                        let response = ui.add(
-                            egui::DragValue::new(&mut self.brush_size)
-                                .speed(1.0)
-                                .suffix(" px"),
-                        );
-                        if response.changed() {
-                            self.brush_size = self.brush_size.max(1);
-                        }
-                        egui::ComboBox::from_id_salt("brush-shape-selector")
-                            .selected_text(match self.brush_shape {
-                                BrushShape::Square => "Cuadrado",
-                                BrushShape::Circle => "Círculo",
-                            })
-                            .width(96.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.brush_shape,
-                                    BrushShape::Square,
-                                    "Cuadrado",
-                                );
-                                ui.selectable_value(
-                                    &mut self.brush_shape,
-                                    BrushShape::Circle,
-                                    "Círculo",
-                                );
+                    let mut selected_document = None;
+                    egui::ScrollArea::horizontal()
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                for index in 0..self.documents.len() {
+                                    let (project, dirty) = if index == self.active_document {
+                                        (&self.project, self.dirty)
+                                    } else {
+                                        let document = &self.documents[index];
+                                        (&document.project, document.dirty)
+                                    };
+                                    let title = format!(
+                                        "{} · {} × {}{}",
+                                        project.name,
+                                        project.width,
+                                        project.height,
+                                        if dirty { " •" } else { "" }
+                                    );
+                                    if ui
+                                        .selectable_label(index == self.active_document, title)
+                                        .clicked()
+                                    {
+                                        selected_document = Some(index);
+                                    }
+                                }
                             });
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if pixelpro_ui::icon_button(
-                            ui,
-                            false,
-                            pixelpro_ui::UiIcon::Redo,
-                            "Rehacer · Ctrl+Y / Ctrl+Shift+Z",
-                            Vec2::splat(28.0),
-                        ) && self.project.redo(&mut self.history)
-                        {
-                            self.mark_changed();
-                        }
-                        if pixelpro_ui::icon_button(
-                            ui,
-                            false,
-                            pixelpro_ui::UiIcon::Undo,
-                            "Deshacer · Ctrl+Z",
-                            Vec2::splat(28.0),
-                        ) && self.project.undo(&mut self.history)
-                        {
-                            self.mark_changed();
-                        }
-                    });
-                });
+                        });
+                    if let Some(index) = selected_document {
+                        self.switch_document(index);
+                    }
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 if drag_response.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -1114,6 +1276,50 @@ impl eframe::App for PixelEditorApp {
                             "brush_color_panel",
                             &mut self.color,
                         );
+                        ui.separator();
+                        ui.label(egui::RichText::new("PINCEL").small().strong().weak());
+                        ui.horizontal(|ui| {
+                            ui.label("Tamaño");
+                            let slider_width = (ui.available_width() - 62.0).max(40.0);
+                            ui.add_sized(
+                                Vec2::new(slider_width, 20.0),
+                                egui::Slider::new(&mut self.brush_size, 1..=32)
+                                    .show_value(false)
+                                    .clamping(egui::SliderClamping::Edits),
+                            )
+                            .on_hover_text(
+                                "El deslizador llega a 32 px; usa el número o Ctrl + rueda para más",
+                            );
+                            let response = ui.add(
+                                egui::DragValue::new(&mut self.brush_size)
+                                    .speed(1.0)
+                                    .suffix(" px"),
+                            );
+                            if response.changed() {
+                                self.brush_size = self.brush_size.max(1);
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Forma");
+                            egui::ComboBox::from_id_salt("brush-shape-selector")
+                                .selected_text(match self.brush_shape {
+                                    BrushShape::Square => "Cuadrado",
+                                    BrushShape::Circle => "Círculo",
+                                })
+                                .width(ui.available_width())
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.brush_shape,
+                                        BrushShape::Square,
+                                        "Cuadrado",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.brush_shape,
+                                        BrushShape::Circle,
+                                        "Círculo",
+                                    );
+                                });
+                        });
                         ui.separator();
 
                         egui::CollapsingHeader::new("Propiedades")
@@ -1557,6 +1763,7 @@ impl eframe::App for PixelEditorApp {
             .show(ctx, |ui| self.canvas_ui(ui, ctx));
 
         self.settings_window(ctx);
+        self.canvas_dialogs(ctx);
     }
 }
 

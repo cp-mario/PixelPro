@@ -239,6 +239,35 @@ impl PixelProject {
         })
     }
 
+    pub fn resize_canvas(&mut self, width: usize, height: usize) -> Result<(), String> {
+        if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+            return Err(format!(
+                "El lienzo debe medir entre 1 y {MAX_DIMENSION} píxeles por lado."
+            ));
+        }
+        if width == self.width && height == self.height {
+            return Ok(());
+        }
+
+        let copied_width = self.width.min(width);
+        let copied_height = self.height.min(height);
+        for frame in &mut self.frames {
+            for cel in &mut frame.cels {
+                let mut pixels = vec![Rgba::TRANSPARENT; width * height];
+                for y in 0..copied_height {
+                    let old_row = y * self.width;
+                    let new_row = y * width;
+                    pixels[new_row..new_row + copied_width]
+                        .copy_from_slice(&cel.pixels[old_row..old_row + copied_width]);
+                }
+                cel.pixels = pixels;
+            }
+        }
+        self.width = width;
+        self.height = height;
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.width == 0
             || self.height == 0
@@ -1085,6 +1114,36 @@ mod tests {
         assert_eq!(project.pixel(3, 2), Rgba::TRANSPARENT);
         assert!(project.redo(&mut history));
         assert_eq!(project.pixel(3, 2), Rgba::new(240, 40, 30, 255));
+    }
+
+    #[test]
+    fn resizing_canvas_preserves_the_top_left_and_clears_cropped_pixels() {
+        let mut project = PixelProject::new(3, 2).unwrap();
+        let first = Rgba::new(240, 40, 30, 255);
+        let cropped = Rgba::new(20, 120, 220, 255);
+        project.set_pixel(0, 0, first);
+        project.set_pixel(2, 1, cropped);
+
+        project.resize_canvas(4, 3).unwrap();
+        assert_eq!((project.width, project.height), (4, 3));
+        assert_eq!(project.pixel(0, 0), first);
+        assert_eq!(project.pixel(2, 1), cropped);
+        assert_eq!(project.pixel(3, 2), Rgba::TRANSPARENT);
+
+        project.resize_canvas(2, 1).unwrap();
+        assert_eq!((project.width, project.height), (2, 1));
+        assert_eq!(project.pixel(0, 0), first);
+        assert_eq!(project.pixel(1, 0), Rgba::TRANSPARENT);
+        assert!(project.validate().is_ok());
+    }
+
+    #[test]
+    fn resizing_canvas_rejects_invalid_dimensions_without_changing_it() {
+        let mut project = PixelProject::new(3, 2).unwrap();
+        assert!(project.resize_canvas(0, 2).is_err());
+        assert!(project.resize_canvas(3, MAX_DIMENSION + 1).is_err());
+        assert_eq!((project.width, project.height), (3, 2));
+        assert!(project.validate().is_ok());
     }
 
     #[test]

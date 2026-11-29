@@ -129,20 +129,11 @@ impl PixelEditorApp {
             match file.action {
                 BrowserFileAction::OpenProject => {
                     match pixelpro_formats::load_project_from_bytes(&bytes) {
-                        Ok(project) => {
-                            self.canvas_width = project.width;
-                            self.canvas_height = project.height;
-                            self.project = project;
-                            self.project_path = file.name.clone();
-                            self.history = History::default();
-                            self.dirty = false;
-                            self.canvas_texture = None;
-                            self.onion_texture = None;
-                            self.selection = None;
-                            self.clipboard = None;
-                            self.active_tile = 0;
-                            self.status = format!("Proyecto abierto: {}", file.name);
-                        }
+                        Ok(project) => self.open_document_tab(
+                            project,
+                            file.name.clone(),
+                            format!("Proyecto abierto: {}", file.name),
+                        ),
                         Err(error) => self.status = format!("Error al abrir: {error}"),
                     }
                 }
@@ -167,18 +158,12 @@ impl PixelEditorApp {
                         .unwrap_or(&file.name);
                     match pixelpro_formats::import_aseprite_from_bytes(&bytes, name) {
                         Ok(project) => {
-                            self.canvas_width = project.width;
-                            self.canvas_height = project.height;
-                            self.project = project;
                             self.aseprite_path = file.name.clone();
-                            self.history = History::default();
-                            self.dirty = false;
-                            self.canvas_texture = None;
-                            self.onion_texture = None;
-                            self.selection = None;
-                            self.clipboard = None;
-                            self.active_tile = 0;
-                            self.status = format!("Aseprite importado: {}", file.name);
+                            self.open_document_tab(
+                                project,
+                                String::new(),
+                                format!("Aseprite importado: {}", file.name),
+                            );
                         }
                         Err(error) => self.status = format!("Error al importar Aseprite: {error}"),
                     }
