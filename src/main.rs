@@ -305,11 +305,15 @@ fn checkerboard_image(light: Color32, dark: Color32) -> egui::ColorImage {
     }
 }
 
-fn checkerboard_uv(canvas: Rect, checker_size: usize) -> Rect {
+fn checkerboard_uv(canvas: Rect, scale: f32, checker_size: usize) -> Rect {
     let cycle_size = checker_size.max(1).saturating_mul(2) as f32;
+    let scale = scale.max(MIN_CANVAS_ZOOM);
     Rect::from_min_max(
         Pos2::ZERO,
-        Pos2::new(canvas.width() / cycle_size, canvas.height() / cycle_size),
+        Pos2::new(
+            canvas.width() / scale / cycle_size,
+            canvas.height() / scale / cycle_size,
+        ),
     )
 }
 
@@ -1796,7 +1800,7 @@ impl PixelEditorApp {
                 painter.image(
                     texture.id(),
                     rect,
-                    checkerboard_uv(rect, checker_size),
+                    checkerboard_uv(rect, scale, checker_size),
                     Color32::WHITE,
                 );
             }
@@ -3529,7 +3533,21 @@ mod canvas_tests {
         assert_eq!(image.size, [2, 2]);
         assert_eq!(image.pixels, vec![light, dark, dark, light]);
         assert_eq!(
-            checkerboard_uv(Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 8.0)), 1),
+            checkerboard_uv(
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 8.0)),
+                1.0,
+                1,
+            ),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(5.0, 4.0))
+        );
+    }
+
+    #[test]
+    fn checkerboard_uv_keeps_checker_size_stable_when_zooming() {
+        let zoomed_canvas = Rect::from_min_size(Pos2::ZERO, Vec2::new(40.0, 32.0));
+
+        assert_eq!(
+            checkerboard_uv(zoomed_canvas, 4.0, 1),
             Rect::from_min_max(Pos2::ZERO, Pos2::new(5.0, 4.0))
         );
     }
