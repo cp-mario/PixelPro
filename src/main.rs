@@ -26,6 +26,38 @@ const MIN_CHECKER_SCREEN_SIZE: f32 = 1.25;
 const BRUSH_SCROLL_STEP: f32 = 40.0;
 const MIDDLE_CLICK_MAX_DISTANCE: f32 = 4.0;
 
+#[cfg(target_os = "windows")]
+fn apply_windows_rounded_corners(creation_context: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    let Ok(window_handle) = creation_context.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(window_handle) = window_handle.as_raw() else {
+        return;
+    };
+    let preference = 2u32;
+    unsafe {
+        DwmSetWindowAttribute(
+            window_handle.hwnd.get() as *mut std::ffi::c_void,
+            33,
+            (&preference as *const u32).cast(),
+            std::mem::size_of_val(&preference) as u32,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: *mut std::ffi::c_void,
+        attribute: u32,
+        value: *const std::ffi::c_void,
+        value_size: u32,
+    ) -> i32;
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum NativeWindowControl {
@@ -714,20 +746,18 @@ impl eframe::App for PixelEditorApp {
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let mut toolbar_left_rect = Rect::NOTHING;
+                #[cfg(not(target_arch = "wasm32"))]
+                let mut toolbar_right_rect = Rect::NOTHING;
+                let toolbar_row = ui.horizontal(|ui| {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        let title = ui.add(
-                            egui::Label::new(
-                                egui::RichText::new("PIXELPRO")
-                                    .strong()
-                                    .color(Color32::from_rgb(139, 162, 232)),
-                            )
-                            .sense(Sense::drag()),
+                        ui.label(
+                            egui::RichText::new("PIXELPRO")
+                                .strong()
+                                .color(Color32::from_rgb(139, 162, 232)),
                         );
-                        if title.drag_started() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
                     }
                     #[cfg(target_arch = "wasm32")]
                     ui.label(
@@ -831,6 +861,10 @@ impl eframe::App for PixelEditorApp {
                             self.export_spritesheet_dialog();
                         }
                     });
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        toolbar_left_rect = ui.min_rect();
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         #[cfg(not(target_arch = "wasm32"))]
                         {
@@ -891,8 +925,25 @@ impl eframe::App for PixelEditorApp {
                                 .show_value(true)
                                 .text("Zoom"),
                         );
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            toolbar_right_rect = ui.min_rect();
+                        }
                     });
                 });
+                #[cfg(not(target_arch = "wasm32"))]
+                let drag_response = {
+                    let drag_rect = Rect::from_min_max(
+                        Pos2::new(toolbar_left_rect.right(), toolbar_row.response.rect.top()),
+                        Pos2::new(
+                            toolbar_right_rect.left(),
+                            toolbar_row.response.rect.bottom(),
+                        ),
+                    );
+                    ui.interact(drag_rect, ui.id().with("window_drag_area"), Sense::drag())
+                };
+                #[cfg(target_arch = "wasm32")]
+                let _ = toolbar_row;
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("PROYECTO").small().strong().weak());
@@ -995,6 +1046,10 @@ impl eframe::App for PixelEditorApp {
                         }
                     });
                 });
+                #[cfg(not(target_arch = "wasm32"))]
+                if drag_response.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
             });
 
         egui::SidePanel::left("tools")
@@ -1591,7 +1646,11 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "PixelPro",
         options,
-        Box::new(|_creation_context| Ok(Box::<PixelEditorApp>::default())),
+        Box::new(|creation_context| {
+            #[cfg(target_os = "windows")]
+            apply_windows_rounded_corners(creation_context);
+            Ok(Box::<PixelEditorApp>::default())
+        }),
     )
 }
 

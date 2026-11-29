@@ -1924,6 +1924,7 @@ dependencies = [
  "pixelpro-core",
  "pixelpro-formats",
  "pixelpro-ui",
+ "raw-window-handle",
  "rfd",
  "wasm-bindgen-futures",
  "web-sys",

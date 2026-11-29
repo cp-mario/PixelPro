@@ -734,7 +734,7 @@ fn edit_color_square(
         egui::Stroke::new(2.0_f32, Color32::from_gray(20)),
     );
     painter.circle_stroke(marker, 4.0, egui::Stroke::new(1.5_f32, Color32::WHITE));
-    response.on_hover_cursor(egui::CursorIcon::Crosshair);
+    response.on_hover_cursor(egui::CursorIcon::Default);
     changed
 }
 
@@ -791,7 +791,7 @@ fn edit_hue_bar(ui: &mut egui::Ui, id: egui::Id, hue: &mut f32, height: f32) -> 
         egui::Stroke::new(1.0_f32, Color32::from_gray(20)),
         egui::StrokeKind::Inside,
     );
-    response.on_hover_cursor(egui::CursorIcon::Crosshair);
+    response.on_hover_cursor(egui::CursorIcon::Default);
     changed
 }
 
