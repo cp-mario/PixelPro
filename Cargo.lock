@@ -1920,6 +1920,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "js-sys",
+ "pixelpro-color-picker",
  "pixelpro-core",
  "pixelpro-formats",
  "pixelpro-ui",
@@ -1927,6 +1928,13 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "pixelpro-color-picker"
+version = "0.1.0"
+dependencies = [
+ "eframe",
 ]
 
 [[package]]
@@ -1952,7 +1960,7 @@ dependencies = [
 name = "pixelpro-ui"
 version = "0.1.0"
 dependencies = [
- "eframe",
+ "pixelpro-color-picker",
 ]
 
 [[package]]

@@ -1009,13 +1009,13 @@ impl PixelEditorApp {
             ui.add_enabled_ui(settings.checkerboard_enabled, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Color claro");
-                    pixelpro_ui::color_picker(
+                    pixelpro_color_picker::color_picker(
                         ui,
                         "settings_checker_light",
                         &mut settings.checker_light,
                     );
                     ui.label("Color oscuro");
-                    pixelpro_ui::color_picker(
+                    pixelpro_color_picker::color_picker(
                         ui,
                         "settings_checker_dark",
                         &mut settings.checker_dark,
@@ -1028,7 +1028,7 @@ impl PixelEditorApp {
             });
             ui.horizontal(|ui| {
                 ui.label("Fondo del área de trabajo");
-                pixelpro_ui::color_picker(
+                pixelpro_color_picker::color_picker(
                     ui,
                     "settings_workspace_background",
                     &mut settings.workspace_background,
@@ -1048,7 +1048,7 @@ impl PixelEditorApp {
                 );
                 ui.horizontal(|ui| {
                     ui.label("Color de líneas");
-                    pixelpro_ui::color_picker(
+                    pixelpro_color_picker::color_picker(
                         ui,
                         "settings_pixel_grid",
                         &mut settings.pixel_grid_color,
@@ -1071,7 +1071,7 @@ impl PixelEditorApp {
             ui.add_enabled_ui(settings.onion_skin, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Color de fotograma anterior");
-                    if pixelpro_ui::color_picker(
+                    if pixelpro_color_picker::color_picker(
                         ui,
                         "settings_onion_color",
                         &mut settings.onion_color,
@@ -2362,7 +2362,11 @@ impl eframe::App for PixelEditorApp {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        pixelpro_ui::color_picker_panel(ui, "brush_color_panel", &mut self.color);
+                        pixelpro_color_picker::color_picker_panel(
+                            ui,
+                            "brush_color_panel",
+                            &mut self.color,
+                        );
                         ui.separator();
 
                         egui::CollapsingHeader::new("Propiedades")
