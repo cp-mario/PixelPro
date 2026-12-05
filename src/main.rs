@@ -1209,7 +1209,6 @@ struct PixelEditorApp {
     playing: bool,
     playback_reverse: bool,
     timeline_expanded: bool,
-    timeline_at_top: bool,
     dragging_frame: Option<usize>,
     dragging_layer: Option<usize>,
     last_tick: Instant,
@@ -1290,7 +1289,6 @@ impl Default for PixelEditorApp {
             playing: false,
             playback_reverse: false,
             timeline_expanded: true,
-            timeline_at_top: false,
             dragging_frame: None,
             dragging_layer: None,
             last_tick: Instant::now(),
@@ -2749,12 +2747,7 @@ impl eframe::App for PixelEditorApp {
                     });
             });
 
-        let timeline_panel = if self.timeline_at_top {
-            egui::TopBottomPanel::top("timeline-panel")
-        } else {
-            egui::TopBottomPanel::bottom("timeline-panel")
-        }
-        .frame(
+        let timeline_panel = egui::TopBottomPanel::bottom("timeline-panel").frame(
             egui::Frame::new()
                 .fill(Color32::from_rgb(39, 40, 47))
                 .inner_margin(egui::Margin::symmetric(10, 4)),
@@ -2768,40 +2761,32 @@ impl eframe::App for PixelEditorApp {
             timeline_panel.resizable(false).exact_height(34.0)
         };
         timeline_panel.show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if pixelpro_ui::icon_button(
-                    ui,
-                    false,
-                    if self.timeline_expanded {
-                        pixelpro_ui::UiIcon::TimelineCollapse
-                    } else {
-                        pixelpro_ui::UiIcon::TimelineExpand
-                    },
-                    if self.timeline_expanded {
-                        "Contraer animación"
-                    } else {
-                        "Expandir animación"
-                    },
-                    Vec2::splat(22.0),
-                ) {
+            let row_height = if self.timeline_expanded { 34.0 } else { 26.0 };
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), row_height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let button_clicked = pixelpro_ui::icon_button_with_icon_size(
+                            ui,
+                            false,
+                            if self.timeline_expanded {
+                                pixelpro_ui::UiIcon::TimelineCollapse
+                            } else {
+                                pixelpro_ui::UiIcon::TimelineExpand
+                            },
+                            if self.timeline_expanded {
+                                "Contraer animación"
+                            } else {
+                                "Expandir animación"
+                            },
+                            Vec2::splat(24.0),
+                            20.0,
+                        );
+                if button_clicked {
                     self.timeline_expanded = !self.timeline_expanded;
                     ctx.request_repaint();
                 }
-                if pixelpro_ui::icon_button(
-                    ui,
-                    false,
-                    pixelpro_ui::UiIcon::TimelineMove,
-                    if self.timeline_at_top {
-                        "Mover animación abajo"
-                    } else {
-                        "Mover animación arriba"
-                    },
-                    Vec2::splat(22.0),
-                ) {
-                    self.timeline_at_top = !self.timeline_at_top;
-                    ctx.request_repaint();
-                }
-                pixelpro_ui::panel_heading(ui, "Animación");
                 if self.timeline_expanded {
                     ui.group(|ui| {
                         ui.horizontal(|ui| {
@@ -2957,8 +2942,10 @@ impl eframe::App for PixelEditorApp {
                             .weak(),
                         );
                     });
-                }
-            });
+                        }
+                    });
+                },
+            );
             if self.timeline_expanded {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {

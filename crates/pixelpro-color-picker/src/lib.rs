@@ -264,16 +264,27 @@ pub fn icon_button(
     tooltip: &str,
     size: Vec2,
 ) -> bool {
+    let icon_size = if matches!(icon, UiIcon::ZoomIn | UiIcon::ZoomOut) {
+        16.0
+    } else {
+        18.0
+    };
+    icon_button_with_icon_size(ui, selected, icon, tooltip, size, icon_size)
+}
+
+pub fn icon_button_with_icon_size(
+    ui: &mut egui::Ui,
+    selected: bool,
+    icon: UiIcon,
+    tooltip: &str,
+    size: Vec2,
+    icon_size: f32,
+) -> bool {
     let response = ui.add_sized(size, egui::Button::new("").selected(selected));
     let color = if selected {
         Color32::from_rgb(181, 197, 255)
     } else {
         Color32::from_rgb(203, 205, 214)
-    };
-    let icon_size = if matches!(icon, UiIcon::ZoomIn | UiIcon::ZoomOut) {
-        16.0
-    } else {
-        18.0
     };
     let icon_rect = Rect::from_center_size(response.rect.center(), Vec2::splat(icon_size));
     paint_icon(ui, icon_rect, icon, color);
@@ -1094,15 +1105,13 @@ fn rgb_f32_to_color([red, green, blue, alpha]: [f32; 4]) -> Color32 {
 }
 
 pub fn panel_heading(ui: &mut egui::Ui, title: &str) {
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("▌").color(Color32::from_rgb(124, 151, 231)));
-        ui.label(
-            egui::RichText::new(title)
-                .strong()
-                .color(Color32::from_rgb(225, 227, 234)),
-        );
-    });
-    ui.add_space(3.0);
+    ui.painter().text(
+        ui.max_rect().center(),
+        egui::Align2::CENTER_CENTER,
+        title,
+        FontId::proportional(18.0),
+        Color32::from_rgb(225, 227, 234),
+    );
 }
 
 #[cfg(test)]
