@@ -436,14 +436,14 @@ pub fn import_aseprite_from_bytes(bytes: &[u8], name: &str) -> Result<PixelProje
     let mut project = PixelProject::new(width, height)?;
     project.layers = layers;
     project.frames.clear();
-    for (frame_index, duration_ms) in durations.iter().enumerate() {
+    for frame_index in 0..durations.len() {
         let mut frame = Frame {
             cels: (0..project.layers.len())
                 .map(|_| Cel {
                     pixels: std::sync::Arc::new(vec![Rgba::TRANSPARENT; width * height]),
                 })
                 .collect(),
-            duration_ms: *duration_ms,
+            link_group: None,
         };
         for (layer_index, cel) in frame.cels.iter_mut().enumerate() {
             if let Some(PendingCel::Pixels {
@@ -476,8 +476,7 @@ pub fn import_aseprite_from_bytes(bytes: &[u8], name: &str) -> Result<PixelProje
         project.frames.push(frame);
     }
     let total_duration: u32 = durations.iter().sum();
-    project.fps = ((frame_count as u32 * 1000) / total_duration.max(1)).clamp(1, 60);
-    project.frames[0].duration_ms = durations[0];
+    project.set_fps(frame_count as f64 * 1000.0 / f64::from(total_duration.max(1)));
     project.current_frame = 0;
     project.current_layer = 0;
     project.name = name.to_owned();
@@ -668,8 +667,8 @@ pub fn export_gif_to_bytes(project: &PixelProject) -> Result<Vec<u8>, String> {
             let pixels = project.composite(frame_index);
             let mut rgba: Vec<u8> = pixels.into_iter().flat_map(|pixel| pixel.0).collect();
             let mut frame = GifFrame::from_rgba_speed(width, height, &mut rgba, 10);
-            frame.delay =
-                (project.frames[frame_index].duration_ms / 10).clamp(1, u16::MAX as u32) as u16;
+            frame.delay = ((project.playback_frame_duration_ns() / 10_000_000) as u32)
+                .clamp(1, u16::MAX as u32) as u16;
             encoder
                 .write_frame(&frame)
                 .map_err(|error| error.to_string())?;
@@ -775,7 +774,7 @@ mod tests {
     fn complete_project_round_trips_as_pp() {
         let mut project = PixelProject::new(4, 2).unwrap();
         project.name = "Animación de prueba".to_owned();
-        project.fps = 24;
+        project.set_fps(24.0);
         project.layers[0].visible = false;
         project.layers[0].opacity = 128;
         project.layers[0].opacity_keyframes = vec![OpacityKeyframe {
@@ -787,7 +786,9 @@ mod tests {
         assert!(project.add_tile_from_region(Region::new(2, 1, 1, 1), "Tile guardado".to_owned()));
         let mut history = History::default();
         project.add_frame(&mut history);
-        project.frames[1].duration_ms = 125;
+        project.set_frame_duration_ms(125.0);
+        project.set_playback_speed_mode(pixelpro_core::PlaybackSpeedMode::Milliseconds);
+        assert!(project.link_frames(0, 1, &mut history));
         let embedded_audio: Vec<u8> = (0..70_000).map(|value| (value * 37) as u8).collect();
         project.audio_cues.push(AudioCue {
             name: "Música".to_owned(),
@@ -803,16 +804,21 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert_eq!(restored.name, "Animación de prueba");
         assert_eq!(restored.width, 4);
-        assert_eq!(restored.fps, 24);
+        assert_eq!(restored.fps, 8.0);
+        assert_eq!(restored.frame_duration_ms, 125.0);
+        assert_eq!(
+            restored.playback_speed_mode,
+            pixelpro_core::PlaybackSpeedMode::Milliseconds
+        );
         assert_eq!(restored.layers.len(), 1);
         assert!(!restored.layers[0].visible);
         assert_eq!(restored.layers[0].opacity, 128);
         assert_eq!(restored.layers[0].opacity_keyframes[0].opacity, 96);
         assert_eq!(restored.layers[0].effects, project.layers[0].effects);
         assert_eq!(restored.frames.len(), 2);
-        assert_eq!(restored.frames[1].duration_ms, 125);
+        assert_eq!(restored.frames[1].link_group, restored.frames[0].link_group);
         assert_eq!(restored.current_frame, 1);
-        assert_eq!(restored.pixel_in(0, 0, 2, 1), Rgba::new(4, 5, 6, 255));
+        assert_eq!(restored.pixel_in(1, 0, 2, 1), Rgba::new(4, 5, 6, 255));
         assert_eq!(restored.tiles.len(), 1);
         assert_eq!(restored.tiles[0].name, "Tile guardado");
         assert_eq!(restored.tiles[0].image.pixels[0], Rgba::new(4, 5, 6, 255));
@@ -945,7 +951,7 @@ mod tests {
         assert!(project.name.starts_with("pixelpro-format-"));
         assert_eq!(project.layers[0].name, "Capa1");
         assert_eq!(project.frames.len(), 3);
-        assert_eq!(project.frames[0].duration_ms, 80);
+        assert_eq!(project.frame_duration_ms, 100.0);
         assert_eq!(project.pixel_in(0, 0, 0, 0), Rgba::new(255, 0, 0, 255));
         assert_eq!(project.pixel_in(1, 0, 0, 0), Rgba::new(0, 255, 0, 255));
         assert_eq!(project.pixel_in(2, 0, 0, 0), Rgba::new(255, 0, 0, 255));

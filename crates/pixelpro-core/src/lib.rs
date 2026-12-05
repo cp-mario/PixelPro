@@ -7,6 +7,7 @@ pub use geometry::for_each_line_point;
 pub use history::History;
 pub use model::*;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 impl PixelProject {
@@ -21,7 +22,9 @@ impl PixelProject {
             name: "Sin título".to_owned(),
             width,
             height,
-            fps: 12,
+            fps: 12.0,
+            frame_duration_ms: 1000.0 / 12.0,
+            playback_speed_mode: PlaybackSpeedMode::FramesPerSecond,
             layers: vec![Layer {
                 name: "Capa 1".to_owned(),
                 visible: true,
@@ -33,13 +36,42 @@ impl PixelProject {
                 cels: vec![Cel {
                     pixels: Arc::new(vec![Rgba::TRANSPARENT; pixel_count]),
                 }],
-                duration_ms: 83,
+                link_group: None,
             }],
             current_frame: 0,
             current_layer: 0,
             tiles: Vec::new(),
             audio_cues: Vec::new(),
         })
+    }
+
+    pub fn set_fps(&mut self, fps: f64) {
+        self.fps = if fps.is_finite() {
+            fps.clamp(0.01, 1_000.0)
+        } else {
+            12.0
+        };
+        self.frame_duration_ms = 1000.0 / self.fps;
+    }
+
+    pub fn set_frame_duration_ms(&mut self, duration_ms: f64) {
+        self.frame_duration_ms = if duration_ms.is_finite() {
+            duration_ms.clamp(1.0, 100_000.0)
+        } else {
+            1000.0 / 12.0
+        };
+        self.fps = 1000.0 / self.frame_duration_ms;
+    }
+
+    pub fn set_playback_speed_mode(&mut self, mode: PlaybackSpeedMode) {
+        if self.playback_speed_mode == mode {
+            return;
+        }
+        self.playback_speed_mode = mode;
+    }
+
+    pub fn playback_frame_duration_ns(&self) -> u64 {
+        (self.frame_duration_ms * 1_000_000.0).round().max(1.0) as u64
     }
 
     pub fn resize_canvas(&mut self, width: usize, height: usize) -> Result<(), String> {
@@ -68,6 +100,7 @@ impl PixelProject {
         }
         self.width = width;
         self.height = height;
+        self.sync_all_linked_cels();
         Ok(())
     }
 
@@ -84,6 +117,20 @@ impl PixelProject {
         }
         if self.current_layer >= self.layers.len() || self.current_frame >= self.frames.len() {
             return Err("La selección actual del proyecto no es válida.".to_owned());
+        }
+        if !self.fps.is_finite()
+            || self.fps <= 0.0
+            || !self.frame_duration_ms.is_finite()
+            || self.frame_duration_ms <= 0.0
+        {
+            return Err("La velocidad de reproducción del proyecto no es válida.".to_owned());
+        }
+        let mut link_group_counts = HashMap::new();
+        for group in self.frames.iter().filter_map(|frame| frame.link_group) {
+            *link_group_counts.entry(group).or_insert(0usize) += 1;
+        }
+        if link_group_counts.values().any(|count| *count < 2) {
+            return Err("Un enlace de imagen debe incluir al menos dos fotogramas.".to_owned());
         }
         if self.layers.iter().any(|layer| {
             layer
@@ -151,9 +198,50 @@ impl PixelProject {
             return false;
         }
         let index = y * self.width + x;
+        self.set_pixel_raw(index, color);
+        self.sync_linked_cels(self.current_frame);
+        true
+    }
+
+    fn set_pixel_raw(&mut self, index: usize, color: Rgba) {
         Arc::make_mut(&mut self.frames[self.current_frame].cels[self.current_layer].pixels)
             [index] = color;
-        true
+    }
+
+    fn sync_linked_cels(&mut self, frame_index: usize) {
+        let Some(group) = self
+            .frames
+            .get(frame_index)
+            .and_then(|frame| frame.link_group)
+        else {
+            return;
+        };
+        let source_cels: Vec<_> = self.frames[frame_index]
+            .cels
+            .iter()
+            .map(|cel| Arc::clone(&cel.pixels))
+            .collect();
+        for frame in &mut self.frames {
+            if frame.link_group == Some(group) {
+                for (cel, pixels) in frame.cels.iter_mut().zip(&source_cels) {
+                    cel.pixels = Arc::clone(pixels);
+                }
+            }
+        }
+    }
+
+    fn sync_all_linked_cels(&mut self) {
+        let mut synced_groups = Vec::new();
+        for frame_index in 0..self.frames.len() {
+            let Some(group) = self.frames[frame_index].link_group else {
+                continue;
+            };
+            if synced_groups.contains(&group) {
+                continue;
+            }
+            self.sync_linked_cels(frame_index);
+            synced_groups.push(group);
+        }
     }
 
     pub fn paint_line(
@@ -192,6 +280,7 @@ impl PixelProject {
         {
             Arc::make_mut(&mut self.frames[self.current_frame].cels[self.current_layer].pixels)
                 .fill(color);
+            self.sync_linked_cels(self.current_frame);
             return;
         }
         for_each_line_point(
@@ -201,6 +290,7 @@ impl PixelProject {
                 self.paint_brush(x, y, color, brush_size, brush_shape);
             },
         );
+        self.sync_linked_cels(self.current_frame);
     }
 
     pub fn paint_line_signed(
@@ -239,6 +329,7 @@ impl PixelProject {
         {
             Arc::make_mut(&mut self.frames[self.current_frame].cels[self.current_layer].pixels)
                 .fill(color);
+            self.sync_linked_cels(self.current_frame);
             return true;
         }
 
@@ -246,6 +337,9 @@ impl PixelProject {
         for_each_line_point(from, to, |x, y| {
             painted |= self.paint_brush(x, y, color, brush_size, brush_shape);
         });
+        if painted {
+            self.sync_linked_cels(self.current_frame);
+        }
         painted
     }
 
@@ -301,10 +395,11 @@ impl PixelProject {
         for y in top..=bottom {
             for x in left..=right {
                 if filled || x == left || x == right || y == top || y == bottom {
-                    self.set_pixel(x, y, color);
+                    self.set_pixel_raw(y * self.width + x, color);
                 }
             }
         }
+        self.sync_linked_cels(self.current_frame);
     }
 
     pub fn draw_ellipse(
@@ -328,10 +423,11 @@ impl PixelProject {
                 let dy = (y as f32 - center_y) / radius_y;
                 let distance = dx * dx + dy * dy;
                 if distance <= 1.0 && (filled || distance >= 0.65) {
-                    self.set_pixel(x, y, color);
+                    self.set_pixel_raw(y * self.width + x, color);
                 }
             }
         }
+        self.sync_linked_cels(self.current_frame);
     }
 
     pub fn fill_at(&mut self, x: usize, y: usize, color: Rgba) -> bool {
@@ -366,6 +462,7 @@ impl PixelProject {
                 pending.push(index + self.width);
             }
         }
+        self.sync_linked_cels(self.current_frame);
         true
     }
 
@@ -392,9 +489,10 @@ impl PixelProject {
         let buffer = self.copy_region(region)?;
         for y in region.y..region.y + region.height {
             for x in region.x..region.x + region.width {
-                self.set_pixel(x, y, Rgba::TRANSPARENT);
+                self.set_pixel_raw(y * self.width + x, Rgba::TRANSPARENT);
             }
         }
+        self.sync_linked_cels(self.current_frame);
         Some(buffer)
     }
 
@@ -409,10 +507,13 @@ impl PixelProject {
                 let target_y = y.saturating_add(source_y);
                 if target_x < self.width && target_y < self.height {
                     let color = buffer.pixels[source_y * buffer.width + source_x];
-                    self.set_pixel(target_x, target_y, color);
+                    self.set_pixel_raw(target_y * self.width + target_x, color);
                     changed = true;
                 }
             }
+        }
+        if changed {
+            self.sync_linked_cels(self.current_frame);
         }
         changed
     }
@@ -485,9 +586,10 @@ impl PixelProject {
                         color.0[2] = ((red * 272 + green * 534 + blue * 131) / 1000).min(255) as u8;
                     }
                 }
-                self.set_pixel(x, y, color);
+                self.set_pixel_raw(y * self.width + x, color);
             }
         }
+        self.sync_linked_cels(self.current_frame);
         true
     }
 
@@ -641,7 +743,15 @@ impl PixelProject {
 
     pub fn add_layer(&mut self, history: &mut History) {
         self.begin_edit(history);
-        let name = format!("Capa {}", self.layers.len() + 1);
+        let mut name_index = 1;
+        while self
+            .layers
+            .iter()
+            .any(|layer| layer.name == format!("Capa {name_index}"))
+        {
+            name_index += 1;
+        }
+        let name = format!("Capa {name_index}");
         self.layers.push(Layer {
             name,
             visible: true,
@@ -655,6 +765,38 @@ impl PixelProject {
             });
         }
         self.current_layer = self.layers.len() - 1;
+    }
+
+    pub fn duplicate_current_layer(&mut self, history: &mut History) -> bool {
+        let layer_index = self.current_layer;
+        let Some(mut duplicate) = self.layers.get(layer_index).cloned() else {
+            return false;
+        };
+        if self
+            .frames
+            .iter()
+            .any(|frame| frame.cels.get(layer_index).is_none())
+        {
+            return false;
+        }
+
+        let name_base = format!("{} copia", duplicate.name);
+        let mut name = name_base.clone();
+        let mut suffix = 2;
+        while self.layers.iter().any(|layer| layer.name == name) {
+            name = format!("{name_base} {suffix}");
+            suffix += 1;
+        }
+        duplicate.name = name;
+
+        self.begin_edit(history);
+        self.layers.insert(layer_index + 1, duplicate);
+        for frame in &mut self.frames {
+            let cel = frame.cels[layer_index].clone();
+            frame.cels.insert(layer_index + 1, cel);
+        }
+        self.current_layer = layer_index + 1;
+        true
     }
 
     pub fn remove_current_layer(&mut self, history: &mut History) -> bool {
@@ -674,11 +816,24 @@ impl PixelProject {
         if from >= self.layers.len() || to >= self.layers.len() || from == to {
             return false;
         }
-        self.layers.swap(from, to);
+        let layer = self.layers.remove(from);
+        self.layers.insert(to, layer);
         for frame in &mut self.frames {
-            frame.cels.swap(from, to);
+            let cel = frame.cels.remove(from);
+            frame.cels.insert(to, cel);
         }
-        self.current_layer = to;
+        self.current_layer = Self::moved_index(self.current_layer, from, to);
+        true
+    }
+
+    pub fn move_layer_effect(&mut self, layer_index: usize, from: usize, to: usize) -> bool {
+        let Some(layer) = self.layers.get_mut(layer_index) else {
+            return false;
+        };
+        if from >= layer.effects.len() || to >= layer.effects.len() || from == to {
+            return false;
+        }
+        layer.effects.swap(from, to);
         true
     }
 
@@ -698,9 +853,97 @@ impl PixelProject {
     }
 
     pub fn add_frame(&mut self, history: &mut History) {
-        self.begin_edit(history);
+        let frame = Frame {
+            cels: self
+                .layers
+                .iter()
+                .map(|_| Cel {
+                    pixels: Arc::new(vec![Rgba::TRANSPARENT; self.width * self.height]),
+                })
+                .collect(),
+            link_group: None,
+        };
+        self.insert_frame_after_current(frame, history);
+    }
+
+    pub fn clone_current_frame(&mut self, history: &mut History) {
         let mut frame = self.frames[self.current_frame].clone();
-        frame.duration_ms = 1000 / self.fps.max(1);
+        frame.link_group = None;
+        self.insert_frame_after_current(frame, history);
+    }
+
+    pub fn link_frames(
+        &mut self,
+        first_frame: usize,
+        second_frame: usize,
+        history: &mut History,
+    ) -> bool {
+        if first_frame >= self.frames.len() || second_frame >= self.frames.len() {
+            return false;
+        }
+        let first_group = self.frames[first_frame].link_group;
+        let second_group = self.frames[second_frame].link_group;
+        if first_frame == second_frame || first_group.is_some() && first_group == second_group {
+            return false;
+        }
+
+        let group = first_group.or(second_group).or_else(|| {
+            let mut candidate = 0;
+            while self
+                .frames
+                .iter()
+                .any(|frame| frame.link_group == Some(candidate))
+            {
+                candidate = candidate.checked_add(1)?;
+            }
+            Some(candidate)
+        });
+        let Some(group) = group else {
+            return false;
+        };
+
+        self.begin_edit(history);
+        for frame in &mut self.frames {
+            if frame.link_group == first_group && first_group.is_some()
+                || frame.link_group == second_group && second_group.is_some()
+            {
+                frame.link_group = Some(group);
+            }
+        }
+        self.frames[first_frame].link_group = Some(group);
+        self.frames[second_frame].link_group = Some(group);
+        self.sync_linked_cels(first_frame);
+        true
+    }
+
+    pub fn unlink_frame(&mut self, frame_index: usize, history: &mut History) -> bool {
+        let Some(group) = self
+            .frames
+            .get(frame_index)
+            .and_then(|frame| frame.link_group)
+        else {
+            return false;
+        };
+        self.begin_edit(history);
+        self.frames[frame_index].link_group = None;
+        if self
+            .frames
+            .iter()
+            .filter(|frame| frame.link_group == Some(group))
+            .count()
+            <= 1
+        {
+            for frame in &mut self.frames {
+                if frame.link_group == Some(group) {
+                    frame.link_group = None;
+                }
+            }
+        }
+        true
+    }
+
+    fn insert_frame_after_current(&mut self, frame: Frame, history: &mut History) {
+        self.begin_edit(history);
         let inserted_index = self.current_frame + 1;
         self.frames.insert(inserted_index, frame);
         for layer in &mut self.layers {
@@ -747,8 +990,58 @@ impl PixelProject {
                 true
             }
         });
+        self.clear_singleton_link_groups();
         self.current_frame = self.current_frame.min(self.frames.len() - 1);
         true
+    }
+
+    pub fn move_frame(&mut self, from: usize, to: usize, history: &mut History) -> bool {
+        if from >= self.frames.len() || to >= self.frames.len() || from == to {
+            return false;
+        }
+        self.begin_edit(history);
+        let frame = self.frames.remove(from);
+        self.frames.insert(to, frame);
+        for layer in &mut self.layers {
+            for keyframe in &mut layer.opacity_keyframes {
+                keyframe.frame_index = Self::moved_index(keyframe.frame_index, from, to);
+            }
+            layer
+                .opacity_keyframes
+                .sort_by_key(|keyframe| keyframe.frame_index);
+        }
+        for cue in &mut self.audio_cues {
+            cue.start_frame = Self::moved_index(cue.start_frame, from, to);
+        }
+        self.current_frame = Self::moved_index(self.current_frame, from, to);
+        true
+    }
+
+    fn moved_index(index: usize, from: usize, to: usize) -> usize {
+        if index == from {
+            to
+        } else if from < to && index > from && index <= to {
+            index - 1
+        } else if from > to && index >= to && index < from {
+            index + 1
+        } else {
+            index
+        }
+    }
+
+    fn clear_singleton_link_groups(&mut self) {
+        let mut group_counts = HashMap::new();
+        for group in self.frames.iter().filter_map(|frame| frame.link_group) {
+            *group_counts.entry(group).or_insert(0usize) += 1;
+        }
+        for frame in &mut self.frames {
+            if frame
+                .link_group
+                .is_some_and(|group| group_counts.get(&group) == Some(&1))
+            {
+                frame.link_group = None;
+            }
+        }
     }
 
     pub fn composite(&self, frame_index: usize) -> Vec<Rgba> {
@@ -1083,8 +1376,83 @@ mod tests {
         project.set_pixel(0, 0, Rgba::new(0, 0, 255, 255));
         assert!(project.move_layer(0, 1));
         assert_eq!(project.layers[1].name, "Capa 1");
+        assert_eq!(project.current_layer, 0);
         assert_eq!(project.pixel_in(0, 1, 0, 0), red);
         assert_eq!(project.pixel_in(0, 0, 0, 0), Rgba::new(0, 0, 255, 255));
+    }
+
+    #[test]
+    fn moving_a_layer_across_multiple_positions_keeps_its_cel_and_selection() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        let mut history = History::default();
+        let red = Rgba::new(255, 0, 0, 255);
+        let green = Rgba::new(0, 255, 0, 255);
+        let blue = Rgba::new(0, 0, 255, 255);
+
+        project.set_pixel(0, 0, red);
+        project.add_layer(&mut history);
+        project.set_pixel(0, 0, green);
+        project.add_layer(&mut history);
+        project.set_pixel(0, 0, blue);
+        project.current_layer = 1;
+
+        assert!(project.move_layer(0, 2));
+
+        assert_eq!(project.layers[0].name, "Capa 2");
+        assert_eq!(project.layers[1].name, "Capa 3");
+        assert_eq!(project.layers[2].name, "Capa 1");
+        assert_eq!(project.current_layer, 0);
+        assert_eq!(project.pixel_in(0, 0, 0, 0), green);
+        assert_eq!(project.pixel_in(0, 1, 0, 0), blue);
+        assert_eq!(project.pixel_in(0, 2, 0, 0), red);
+        project.validate().unwrap();
+    }
+
+    #[test]
+    fn duplicating_layer_copies_its_cels_and_animation_properties() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        let mut history = History::default();
+        let first_color = Rgba::new(255, 0, 0, 255);
+        let second_color = Rgba::new(0, 0, 255, 255);
+        project.set_pixel(0, 0, first_color);
+        project.add_frame(&mut history);
+        project.set_pixel(0, 0, second_color);
+        project.current_frame = 0;
+        project.layers[0].visible = false;
+        project.layers[0].opacity = 128;
+        project.set_opacity_keyframe(0, 0, 32);
+        project.set_opacity_keyframe(0, 1, 224);
+        project.add_layer_effect(0, LayerEffect::Brightness(12));
+
+        assert!(project.duplicate_current_layer(&mut history));
+
+        assert_eq!(project.current_layer, 1);
+        assert_eq!(project.layers[1].name, "Capa 1 copia");
+        assert!(!project.layers[1].visible);
+        assert_eq!(project.layers[1].opacity, 128);
+        assert_eq!(
+            project.layers[1].opacity_keyframes,
+            project.layers[0].opacity_keyframes
+        );
+        assert_eq!(project.layers[1].effects, project.layers[0].effects);
+        assert_eq!(project.pixel_in(0, 1, 0, 0), first_color);
+        assert_eq!(project.pixel_in(1, 1, 0, 0), second_color);
+        project.set_pixel(0, 0, Rgba::new(0, 255, 0, 255));
+        assert_eq!(project.pixel_in(0, 0, 0, 0), first_color);
+        project.validate().unwrap();
+    }
+
+    #[test]
+    fn adding_layer_uses_a_name_that_is_not_already_taken() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        let mut history = History::default();
+        project.add_layer(&mut history);
+        project.layers[0].name = "Capa 2".to_owned();
+        project.layers[1].name = "Renombrada".to_owned();
+
+        project.add_layer(&mut history);
+
+        assert_eq!(project.layers[2].name, "Capa 1");
     }
 
     #[test]
@@ -1111,6 +1479,41 @@ mod tests {
     }
 
     #[test]
+    fn adding_frame_creates_empty_cels_for_every_layer() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        let mut history = History::default();
+        project.add_layer(&mut history);
+        project.set_pixel(0, 0, Rgba::new(255, 0, 0, 255));
+
+        project.add_frame(&mut history);
+
+        assert_eq!(project.current_frame, 1);
+        assert_eq!(project.frames[1].cels.len(), 2);
+        assert!(project.frames[1]
+            .cels
+            .iter()
+            .all(|cel| cel.pixels.iter().all(|pixel| *pixel == Rgba::TRANSPARENT)));
+        assert_eq!(project.pixel_in(0, 1, 0, 0), Rgba::new(255, 0, 0, 255));
+        assert_eq!(project.frames[1].link_group, None);
+    }
+
+    #[test]
+    fn cloning_frame_copies_its_cels_without_linking_them() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        let mut history = History::default();
+        let color = Rgba::new(10, 20, 30, 255);
+        project.set_pixel(0, 0, color);
+
+        project.clone_current_frame(&mut history);
+
+        assert_eq!(project.current_frame, 1);
+        assert_eq!(project.pixel_in(1, 0, 0, 0), color);
+        assert_eq!(project.frames[1].link_group, None);
+        project.set_pixel(0, 0, Rgba::new(90, 80, 70, 255));
+        assert_eq!(project.pixel_in(0, 0, 0, 0), color);
+    }
+
+    #[test]
     fn rejects_invalid_dimensions_and_project_shapes() {
         assert!(PixelProject::new(0, 16).is_err());
         let mut project = PixelProject::new(2, 2).unwrap();
@@ -1124,8 +1527,8 @@ mod tests {
         let mut project = PixelProject::new(1, 1).unwrap();
         let mut history = History::default();
         project.set_pixel(0, 0, Rgba::new(200, 100, 50, 255));
-        project.add_frame(&mut history);
-        project.add_frame(&mut history);
+        project.clone_current_frame(&mut history);
+        project.clone_current_frame(&mut history);
         project.set_opacity_keyframe(0, 0, 0);
         project.set_opacity_keyframe(0, 2, 255);
         assert_eq!(project.layer_opacity_at(0, 1), 127);
@@ -1149,6 +1552,21 @@ mod tests {
     }
 
     #[test]
+    fn layer_effects_can_be_reordered() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        let source = Rgba::new(40, 80, 120, 255);
+        project.set_pixel(0, 0, source);
+        assert!(project.add_layer_effect(0, LayerEffect::Invert));
+        assert!(project.add_layer_effect(0, LayerEffect::Brightness(10)));
+
+        assert!(project.move_layer_effect(0, 0, 1));
+
+        assert_eq!(project.composite(0)[0], Rgba::new(205, 165, 125, 255));
+        assert_eq!(project.pixel(0, 0), source);
+        assert!(!project.move_layer_effect(0, 0, 5));
+    }
+
+    #[test]
     fn audio_cues_track_frame_insertions_and_removals() {
         let mut project = PixelProject::new(1, 1).unwrap();
         let mut history = History::default();
@@ -1167,5 +1585,130 @@ mod tests {
         assert!(project.remove_current_frame(&mut history));
         assert!(project.audio_cues.is_empty());
         project.validate().unwrap();
+    }
+
+    #[test]
+    fn moving_frames_keeps_selection_opacity_keys_and_audio_attached() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        let mut history = History::default();
+        let red = Rgba::new(255, 0, 0, 255);
+        let blue = Rgba::new(0, 0, 255, 255);
+        let green = Rgba::new(0, 255, 0, 255);
+        project.set_pixel(0, 0, red);
+        project.clone_current_frame(&mut history);
+        project.set_pixel(0, 0, blue);
+        project.clone_current_frame(&mut history);
+        project.set_pixel(0, 0, green);
+        project.set_opacity_keyframe(0, 0, 40);
+        project.set_opacity_keyframe(0, 2, 200);
+        assert!(project.add_audio_cue(AudioCue {
+            name: "fx.wav".to_owned(),
+            path: "fx.wav".to_owned(),
+            audio_data: Vec::new(),
+            start_frame: 2,
+            enabled: true,
+        }));
+
+        assert!(project.move_frame(0, 2, &mut history));
+
+        assert_eq!(project.current_frame, 1);
+        assert_eq!(project.pixel_in(0, 0, 0, 0), blue);
+        assert_eq!(project.pixel_in(1, 0, 0, 0), green);
+        assert_eq!(project.pixel_in(2, 0, 0, 0), red);
+        assert_eq!(project.layers[0].opacity_keyframes[0].frame_index, 1);
+        assert_eq!(project.layers[0].opacity_keyframes[0].opacity, 200);
+        assert_eq!(project.layers[0].opacity_keyframes[1].frame_index, 2);
+        assert_eq!(project.layers[0].opacity_keyframes[1].opacity, 40);
+        assert_eq!(project.audio_cues[0].start_frame, 1);
+        project.validate().unwrap();
+
+        assert!(project.undo(&mut history));
+        assert_eq!(project.current_frame, 2);
+        assert_eq!(project.pixel_in(0, 0, 0, 0), red);
+        assert_eq!(project.audio_cues[0].start_frame, 2);
+        assert!(project.redo(&mut history));
+        assert_eq!(project.current_frame, 1);
+        assert_eq!(project.pixel_in(1, 0, 0, 0), green);
+    }
+
+    #[test]
+    fn playback_speed_can_be_changed_between_fps_and_milliseconds() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        project.set_fps(120.0);
+
+        assert_eq!(project.fps, 120.0);
+        assert!((project.frame_duration_ms - 1000.0 / 120.0).abs() < 0.000_001);
+        project.set_playback_speed_mode(PlaybackSpeedMode::Milliseconds);
+        assert_eq!(project.playback_frame_duration_ns(), 8_333_333);
+
+        project.set_frame_duration_ms(25.0);
+        assert_eq!(project.fps, 40.0);
+        assert_eq!(project.playback_frame_duration_ns(), 25_000_000);
+        project.set_playback_speed_mode(PlaybackSpeedMode::FramesPerSecond);
+        assert_eq!(project.playback_frame_duration_ns(), 25_000_000);
+    }
+
+    #[test]
+    fn playback_speed_supports_fractional_fps_and_milliseconds() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+
+        project.set_fps(2.5);
+        assert!((project.frame_duration_ms - 400.0).abs() < 0.000_001);
+        assert_eq!(project.playback_frame_duration_ns(), 400_000_000);
+
+        project.set_playback_speed_mode(PlaybackSpeedMode::Milliseconds);
+        project.set_frame_duration_ms(120.5);
+        assert!((project.fps - (1000.0 / 120.5)).abs() < 0.000_001);
+        assert_eq!(project.playback_frame_duration_ns(), 120_500_000);
+
+        project.set_playback_speed_mode(PlaybackSpeedMode::FramesPerSecond);
+        assert!((project.fps - (1000.0 / 120.5)).abs() < 0.000_001);
+        assert_eq!(project.playback_frame_duration_ns(), 120_500_000);
+    }
+
+    #[test]
+    fn playback_speed_is_clamped_to_supported_ranges() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+
+        project.set_fps(0.0);
+
+        assert_eq!(project.fps, 0.01);
+        assert_eq!(project.frame_duration_ms, 100_000.0);
+        project.set_frame_duration_ms(0.0);
+        assert_eq!(project.frame_duration_ms, 1.0);
+        assert_eq!(project.fps, 1_000.0);
+
+        project.set_frame_duration_ms(100_001.0);
+        assert_eq!(project.frame_duration_ms, 100_000.0);
+        assert_eq!(project.fps, 0.01);
+    }
+
+    #[test]
+    fn linked_frames_share_edits_until_one_frame_is_unlinked() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        let mut history = History::default();
+        let red = Rgba::new(255, 0, 0, 255);
+        let blue = Rgba::new(0, 0, 255, 255);
+        let green = Rgba::new(0, 255, 0, 255);
+        project.set_pixel(0, 0, red);
+        project.clone_current_frame(&mut history);
+        project.set_pixel(0, 0, blue);
+        project.clone_current_frame(&mut history);
+        project.set_pixel(0, 0, green);
+
+        assert!(project.link_frames(0, 1, &mut history));
+        assert_eq!(project.pixel_in(0, 0, 0, 0), red);
+        assert_eq!(project.pixel_in(1, 0, 0, 0), red);
+        project.current_frame = 1;
+        assert!(project.fill_at(0, 0, Rgba::new(200, 150, 100, 255)));
+        assert_eq!(project.pixel_in(0, 0, 0, 0), Rgba::new(200, 150, 100, 255));
+        assert_eq!(project.pixel_in(2, 0, 0, 0), green);
+
+        assert!(project.unlink_frame(1, &mut history));
+        project.set_pixel(0, 0, blue);
+        assert_eq!(project.pixel_in(0, 0, 0, 0), Rgba::new(200, 150, 100, 255));
+        assert_eq!(project.pixel_in(1, 0, 0, 0), blue);
+        assert_eq!(project.frames[0].link_group, None);
+        assert_eq!(project.frames[1].link_group, None);
     }
 }

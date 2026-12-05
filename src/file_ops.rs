@@ -209,54 +209,6 @@ impl PixelEditorApp {
         }
     }
 
-    pub(super) fn add_audio_cue(&mut self, _ctx: &egui::Context) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Audio WAV", &["wav"])
-                .pick_file()
-            {
-                self.audio_path = path.to_string_lossy().into_owned();
-                self.add_selected_audio_cue();
-            }
-        }
-
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.status = "Las pistas WAV no están disponibles en la versión web.".to_owned();
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn add_selected_audio_cue(&mut self) {
-        let path = Path::new(&self.audio_path);
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("audio.wav")
-            .to_owned();
-        let audio_data = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.status = format!("No se pudo leer el audio: {error}");
-                return;
-            }
-        };
-        self.project.begin_edit(&mut self.history);
-        if self.project.add_audio_cue(AudioCue {
-            name: name.clone(),
-            path: self.audio_path.clone(),
-            audio_data,
-            start_frame: self.project.current_frame,
-            enabled: true,
-        }) {
-            self.mark_changed();
-            self.status = format!("Pista de audio añadida: {name}");
-        } else {
-            self.status = "No se pudo añadir la pista de audio".to_owned();
-        }
-    }
-
     pub(super) fn play_audio_cues(&mut self) {
         let cues: Vec<(String, String, Vec<u8>)> = self
             .project

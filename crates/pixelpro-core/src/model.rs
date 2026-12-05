@@ -98,6 +98,13 @@ pub enum Transform {
     RotateClockwise,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlaybackSpeedMode {
+    #[default]
+    FramesPerSecond,
+    Milliseconds,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpacityKeyframe {
     pub frame_index: usize,
@@ -140,7 +147,7 @@ pub struct Cel {
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub cels: Vec<Cel>,
-    pub duration_ms: u32,
+    pub link_group: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
@@ -154,7 +161,9 @@ pub struct PixelProject {
     pub name: String,
     pub width: usize,
     pub height: usize,
-    pub fps: u32,
+    pub fps: f64,
+    pub frame_duration_ms: f64,
+    pub playback_speed_mode: PlaybackSpeedMode,
     pub layers: Vec<Layer>,
     pub frames: Vec<Frame>,
     pub current_frame: usize,

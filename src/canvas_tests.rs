@@ -97,18 +97,47 @@ fn tab_drag_can_reorder_only_horizontally_inside_the_tab_bar() {
 }
 
 #[test]
-fn tab_reorder_target_tracks_the_dragged_tab_center() {
+fn tab_insertion_slots_and_guides_match_the_tab_gaps() {
     let tabs = [
         Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 32.0)),
-        Rect::from_min_max(Pos2::new(100.0, 0.0), Pos2::new(200.0, 32.0)),
-        Rect::from_min_max(Pos2::new(200.0, 0.0), Pos2::new(300.0, 32.0)),
+        Rect::from_min_max(Pos2::new(100.0, 0.0), Pos2::new(190.0, 32.0)),
+        Rect::from_min_max(Pos2::new(200.0, 0.0), Pos2::new(290.0, 32.0)),
+    ];
+    let area = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(300.0, 32.0));
+
+    assert_eq!(
+        tab_insertion_slot(&tabs, Pos2::new(160.0, 16.0), 160.0, area),
+        Some(2)
+    );
+    assert_eq!(
+        tab_insertion_slot(&tabs, Pos2::new(160.0, 40.0), 160.0, area),
+        None
+    );
+    assert_eq!(
+        tab_insertion_slot(&tabs, Pos2::new(320.0, 16.0), 320.0, area),
+        None
+    );
+    assert_eq!(tab_insertion_line(&tabs, 0), Some(0.0));
+    assert_eq!(tab_insertion_line(&tabs, 2), Some(195.0));
+    assert_eq!(tab_insertion_line(&tabs, 3), Some(290.0));
+    assert_eq!(tab_insertion_line(&tabs, 4), None);
+}
+
+#[test]
+fn tab_insertion_slots_map_to_final_document_indices() {
+    let tabs = [
+        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(100.0, 32.0)),
+        Rect::from_min_max(Pos2::new(100.0, 0.0), Pos2::new(190.0, 32.0)),
+        Rect::from_min_max(Pos2::new(200.0, 0.0), Pos2::new(290.0, 32.0)),
     ];
 
-    assert_eq!(tab_reorder_target(&tabs, 0, 160.0), Some(1));
-    assert_eq!(tab_reorder_target(&tabs, 0, 260.0), Some(2));
-    assert_eq!(tab_reorder_target(&tabs, 2, 140.0), Some(1));
-    assert_eq!(tab_reorder_target(&tabs, 2, 40.0), Some(0));
-    assert_eq!(tab_reorder_target(&tabs, 3, 40.0), None);
+    assert_eq!(tab_reorder_target(&tabs, 0, 2), Some(1));
+    assert_eq!(tab_reorder_target(&tabs, 0, 3), Some(2));
+    assert_eq!(tab_reorder_target(&tabs, 2, 1), Some(1));
+    assert_eq!(tab_reorder_target(&tabs, 2, 0), Some(0));
+    assert_eq!(tab_reorder_target(&tabs, 1, 1), Some(1));
+    assert_eq!(tab_reorder_target(&tabs, 3, 0), None);
+    assert_eq!(tab_reorder_target(&tabs, 0, 4), None);
 }
 
 #[test]

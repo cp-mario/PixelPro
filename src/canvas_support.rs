@@ -208,7 +208,7 @@ impl PixelEditorApp {
             ui.add(
                 egui::Slider::new(&mut settings.playback_speed, 0.25..=4.0)
                     .text("Velocidad de reproducción")
-                    .suffix("×"),
+                    .suffix("x"),
             );
 
             ui.separator();

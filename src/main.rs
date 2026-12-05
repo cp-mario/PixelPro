@@ -1,9 +1,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2};
-#[cfg(not(target_arch = "wasm32"))]
-use pixelpro_core::AudioCue;
 use pixelpro_core::{
     brush_shape_contains_pixel, for_each_line_point, BrushShape, History, LayerEffect, PixelBuffer,
-    PixelFilter, PixelProject, Region, Rgba, Transform,
+    PixelFilter, PixelProject, PlaybackSpeedMode, Region, Rgba, Transform,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -26,6 +24,48 @@ const MIN_CHECKER_SCREEN_SIZE: f32 = 1.25;
 const BRUSH_SCROLL_STEP: f32 = 40.0;
 const MIDDLE_CLICK_MAX_DISTANCE: f32 = 4.0;
 
+fn paint_cel_thumbnail(ui: &egui::Ui, rect: Rect, pixels: &[Rgba], width: usize, height: usize) {
+    if width == 0 || height == 0 || pixels.len() != width * height {
+        return;
+    }
+
+    let preview_rect = rect.shrink(3.0);
+    let scale = (preview_rect.width() / width as f32).min(preview_rect.height() / height as f32);
+    let preview_width = ((width as f32 * scale).round() as usize).max(1);
+    let preview_height = ((height as f32 * scale).round() as usize).max(1);
+    let preview_size = Vec2::new(preview_width as f32, preview_height as f32);
+    let preview_rect = Rect::from_center_size(rect.center(), preview_size);
+    let pixel_size = preview_size / Vec2::new(preview_width as f32, preview_height as f32);
+    let mut mesh = egui::Mesh::default();
+
+    for y in 0..preview_height {
+        for x in 0..preview_width {
+            let source_x = x * width / preview_width;
+            let source_y = y * height / preview_height;
+            let source = pixels[source_y * width + source_x].0;
+            let checker = if (x / 4 + y / 4) % 2 == 0 {
+                Color32::from_gray(184)
+            } else {
+                Color32::from_gray(224)
+            };
+            let alpha = source[3] as u16;
+            let blend = |channel: usize| {
+                ((source[channel] as u16 * alpha
+                    + checker.to_array()[channel] as u16 * (255 - alpha))
+                    / 255) as u8
+            };
+            let color = Color32::from_rgb(blend(0), blend(1), blend(2));
+            let pixel_rect = Rect::from_min_size(
+                preview_rect.min + Vec2::new(x as f32, y as f32) * pixel_size,
+                pixel_size,
+            );
+            mesh.add_colored_rect(pixel_rect, color);
+        }
+    }
+
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
 fn is_horizontal_tab_drag(start: Pos2, current: Pos2) -> bool {
     let delta = current - start;
     delta.x.abs() > delta.y.abs()
@@ -35,18 +75,49 @@ fn can_reorder_tab_drag(start: Pos2, current: Pos2, area: Rect) -> bool {
     area.contains(start) && area.contains(current) && is_horizontal_tab_drag(start, current)
 }
 
-fn tab_reorder_target(tab_rects: &[Rect], source: usize, dragged_center_x: f32) -> Option<usize> {
-    if source >= tab_rects.len() {
+fn tab_insertion_slot(
+    tab_rects: &[Rect],
+    pointer: Pos2,
+    dragged_center_x: f32,
+    area: Rect,
+) -> Option<usize> {
+    if tab_rects.is_empty() || !area.contains(pointer) {
+        return None;
+    }
+
+    let first = tab_rects.first()?;
+    if pointer.y < first.top() || pointer.y > first.bottom() {
         return None;
     }
 
     Some(
         tab_rects
             .iter()
-            .enumerate()
-            .filter(|(index, rect)| *index != source && rect.center().x < dragged_center_x)
-            .count(),
+            .position(|rect| dragged_center_x < rect.center().x)
+            .unwrap_or(tab_rects.len()),
     )
+}
+
+fn tab_insertion_line(tab_rects: &[Rect], slot: usize) -> Option<f32> {
+    if tab_rects.is_empty() || slot > tab_rects.len() {
+        return None;
+    }
+
+    if slot == 0 {
+        Some(tab_rects[0].left())
+    } else if slot == tab_rects.len() {
+        Some(tab_rects.last()?.right())
+    } else {
+        Some((tab_rects[slot - 1].right() + tab_rects[slot].left()) * 0.5)
+    }
+}
+
+fn tab_reorder_target(tab_rects: &[Rect], source: usize, insertion_slot: usize) -> Option<usize> {
+    if tab_rects.is_empty() || source >= tab_rects.len() || insertion_slot > tab_rects.len() {
+        return None;
+    }
+
+    Some((insertion_slot - usize::from(source < insertion_slot)).min(tab_rects.len() - 1))
 }
 
 fn tab_close_hover_rect(tab_rect: Rect) -> Rect {
@@ -54,6 +125,124 @@ fn tab_close_hover_rect(tab_rect: Rect) -> Rect {
         Pos2::new(tab_rect.right() - 12.0, tab_rect.center().y),
         Vec2::new(18.0, (tab_rect.height() - 6.0).max(0.0)),
     )
+}
+
+fn adjacent_frame_index(frame_index: usize, frame_count: usize, reverse: bool) -> Option<usize> {
+    if frame_count == 0 {
+        return None;
+    }
+    let frame_index = frame_index.min(frame_count - 1);
+    Some(if reverse {
+        if frame_index == 0 {
+            frame_count - 1
+        } else {
+            frame_index - 1
+        }
+    } else if frame_index + 1 == frame_count {
+        0
+    } else {
+        frame_index + 1
+    })
+}
+
+fn advance_playback_clock(last_tick: &mut Instant, now: Instant, frame_duration: Duration) -> bool {
+    if now.saturating_duration_since(*last_tick) < frame_duration {
+        return false;
+    }
+    *last_tick += frame_duration;
+    true
+}
+
+fn timeline_insertion_slot(
+    item_rects: &[Rect],
+    pointer: Pos2,
+    horizontal: bool,
+    area: Rect,
+) -> Option<usize> {
+    if item_rects.is_empty() || !area.contains(pointer) {
+        return None;
+    }
+
+    let pointer_position = if horizontal { pointer.x } else { pointer.y };
+    let first = item_rects.first()?;
+    let last = item_rects.last()?;
+    let start = if horizontal {
+        first.left()
+    } else {
+        first.top()
+    };
+    let end = if horizontal {
+        last.right()
+    } else {
+        last.bottom()
+    };
+    if pointer_position < start || pointer_position > end {
+        return None;
+    }
+    if horizontal && (pointer.y < first.top() || pointer.y > first.bottom()) {
+        return None;
+    }
+
+    Some(
+        item_rects
+            .iter()
+            .position(|rect| {
+                let center = if horizontal {
+                    rect.center().x
+                } else {
+                    rect.center().y
+                };
+                pointer_position < center
+            })
+            .unwrap_or(item_rects.len()),
+    )
+}
+
+fn timeline_insertion_line(item_rects: &[Rect], slot: usize, horizontal: bool) -> Option<f32> {
+    if item_rects.is_empty() || slot > item_rects.len() {
+        return None;
+    }
+
+    if slot == 0 {
+        Some(if horizontal {
+            item_rects[0].left()
+        } else {
+            item_rects[0].top()
+        })
+    } else if slot == item_rects.len() {
+        let last = item_rects.last()?;
+        Some(if horizontal {
+            last.right()
+        } else {
+            last.bottom()
+        })
+    } else {
+        let before = &item_rects[slot - 1];
+        let after = &item_rects[slot];
+        Some(if horizontal {
+            (before.right() + after.left()) * 0.5
+        } else {
+            (before.bottom() + after.top()) * 0.5
+        })
+    }
+}
+
+fn frame_move_target(source: usize, insertion_slot: usize, count: usize) -> Option<usize> {
+    if count == 0 || source >= count || insertion_slot > count {
+        return None;
+    }
+
+    Some((insertion_slot - usize::from(source < insertion_slot)).min(count - 1))
+}
+
+fn layer_move_target(source: usize, visual_slot: usize, count: usize) -> Option<usize> {
+    if count == 0 || source >= count || visual_slot > count {
+        return None;
+    }
+
+    let source_visual_index = count - 1 - source;
+    let slot_after_removal = visual_slot - usize::from(source_visual_index < visual_slot);
+    Some(count - 1 - slot_after_removal)
 }
 
 #[cfg(target_os = "windows")]
@@ -1008,7 +1197,6 @@ struct PixelEditorApp {
     selection: Option<Region>,
     clipboard: Option<PixelBuffer>,
     import_path: String,
-    audio_path: String,
     effect_choice: usize,
     record_opacity: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -1019,6 +1207,11 @@ struct PixelEditorApp {
     active_tile: usize,
     settings: Arc<Mutex<EditorSettings>>,
     playing: bool,
+    playback_reverse: bool,
+    timeline_expanded: bool,
+    timeline_at_top: bool,
+    dragging_frame: Option<usize>,
+    dragging_layer: Option<usize>,
     last_tick: Instant,
     audio_playback_buffer: Option<Vec<u8>>,
     #[cfg(target_arch = "wasm32")]
@@ -1085,7 +1278,6 @@ impl Default for PixelEditorApp {
             selection: None,
             clipboard: None,
             import_path: String::new(),
-            audio_path: String::new(),
             effect_choice: 0,
             record_opacity: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1096,6 +1288,11 @@ impl Default for PixelEditorApp {
             active_tile: 0,
             settings: Arc::new(Mutex::new(EditorSettings::default())),
             playing: false,
+            playback_reverse: false,
+            timeline_expanded: true,
+            timeline_at_top: false,
+            dragging_frame: None,
+            dragging_layer: None,
             last_tick: Instant::now(),
             audio_playback_buffer: None,
             #[cfg(target_arch = "wasm32")]
@@ -1157,7 +1354,30 @@ impl PixelEditorApp {
         self.stroke_start = None;
         self.canvas_pan = Vec2::ZERO;
         self.playing = false;
+        self.playback_reverse = false;
         self.stop_audio();
+    }
+
+    fn toggle_playback(&mut self, reverse: bool) {
+        if self.playing && self.playback_reverse == reverse {
+            self.playing = false;
+            self.stop_audio();
+        } else {
+            self.playing = true;
+            self.playback_reverse = reverse;
+            self.last_tick = Instant::now();
+            self.play_audio_cues();
+        }
+    }
+
+    fn select_frame(&mut self, frame_index: usize) {
+        if frame_index >= self.project.frames.len() || frame_index == self.project.current_frame {
+            return;
+        }
+        self.project.current_frame = frame_index;
+        self.canvas_texture = None;
+        self.onion_texture = None;
+        self.last_tick = Instant::now();
     }
 
     fn sync_tool_settings_mode(&mut self, remember_per_document: bool) {
@@ -1331,7 +1551,7 @@ impl PixelEditorApp {
         };
 
         project.name == "Sin título"
-            && project.fps == 12
+            && project.fps == 12.0
             && project.layers.len() == 1
             && layer.name == "Capa 1"
             && layer.visible
@@ -1340,7 +1560,7 @@ impl PixelEditorApp {
             && layer.effects.is_empty()
             && project.frames.len() == 1
             && frame.cels.len() == 1
-            && frame.duration_ms == 83
+            && frame.link_group.is_none()
             && frame
                 .cels
                 .iter()
@@ -1644,21 +1864,28 @@ impl eframe::App for PixelEditorApp {
         let settings = self.settings_snapshot();
         if self.playing {
             let now = Instant::now();
-            let duration = Duration::from_millis(
-                (self.project.frames[self.project.current_frame].duration_ms as f32
-                    / settings.playback_speed.max(0.1))
-                .max(10.0) as u64,
+            let duration = Duration::from_nanos(
+                (self.project.playback_frame_duration_ns() as f64
+                    / settings.playback_speed.max(0.1) as f64)
+                    .max(1.0) as u64,
             );
-            if now.duration_since(self.last_tick) >= duration {
-                self.project.current_frame =
-                    (self.project.current_frame + 1) % self.project.frames.len();
-                self.last_tick = now;
+            if advance_playback_clock(&mut self.last_tick, now, duration) {
+                if let Some(frame_index) = adjacent_frame_index(
+                    self.project.current_frame,
+                    self.project.frames.len(),
+                    self.playback_reverse,
+                ) {
+                    self.project.current_frame = frame_index;
+                }
                 self.canvas_texture = None;
                 self.onion_texture = None;
                 self.play_audio_cues();
-                ctx.request_repaint_after(duration);
+            }
+            let elapsed = now.saturating_duration_since(self.last_tick);
+            if elapsed >= duration {
+                ctx.request_repaint();
             } else {
-                ctx.request_repaint_after(duration - now.duration_since(self.last_tick));
+                ctx.request_repaint_after(duration - elapsed);
             }
         }
         pixelpro_ui::apply_theme(ctx);
@@ -1824,9 +2051,6 @@ impl eframe::App for PixelEditorApp {
                         if ui.button("Importar imagen PNG…").clicked() {
                             self.import_png_dialog(ctx);
                         }
-                        if ui.button("Añadir pista WAV…").clicked() {
-                            self.add_audio_cue(ctx);
-                        }
                     });
                     ui.menu_button("Edición", |ui| {
                         if ui.button("Deshacer     Ctrl+Z").clicked()
@@ -1947,6 +2171,29 @@ impl eframe::App for PixelEditorApp {
                                 Color32::from_rgb(125, 190, 145)
                             }),
                         );
+                        if pixelpro_ui::icon_button(
+                            ui,
+                            false,
+                            pixelpro_ui::UiIcon::Redo,
+                            "Rehacer",
+                            Vec2::splat(22.0),
+                        ) && self.project.redo(&mut self.history)
+                        {
+                            self.mark_changed();
+                            self.status = "Rehacer".to_owned();
+                        }
+                        if pixelpro_ui::icon_button(
+                            ui,
+                            false,
+                            pixelpro_ui::UiIcon::Undo,
+                            "Deshacer",
+                            Vec2::splat(22.0),
+                        ) && self.project.undo(&mut self.history)
+                        {
+                            self.mark_changed();
+                            self.status = "Deshacer".to_owned();
+                        }
+                        ui.separator();
                         if pixelpro_ui::icon_button(
                             ui,
                             false,
@@ -2122,27 +2369,38 @@ impl eframe::App for PixelEditorApp {
                         self.drag_start_position = Some(start);
                         self.drag_pointer_offset_x = start.x - tab_center_x;
                     }
-                    if let (Some(source), Some(start), Some(pointer)) =
+                    let mut tab_drop_slot = None;
+                    if let (Some(_), Some(start), Some(pointer)) =
                         (self.dragging_document, self.drag_start_position, pointer)
                     {
                         let moved = start.distance(pointer) >= 6.0;
                         if moved && can_reorder_tab_drag(start, pointer, tabs_area) {
-                            if let Some(target) = tab_reorder_target(
+                            tab_drop_slot = tab_insertion_slot(
                                 &tab_rects,
-                                source,
+                                pointer,
                                 pointer.x - self.drag_pointer_offset_x,
-                            ) {
-                                if target != source {
-                                    self.move_document(source, target);
-                                    self.dragging_document = Some(target);
-                                }
-                            }
-                        } else if moved {
-                            self.dragging_document = None;
-                            self.drag_start_position = None;
+                                tabs_area,
+                            );
+                        }
+                    }
+                    if let Some(slot) = tab_drop_slot {
+                        if let Some(x) = tab_insertion_line(&tab_rects, slot) {
+                            ui.painter().with_clip_rect(tabs_area).line_segment(
+                                [
+                                    Pos2::new(x, tabs_area.top()),
+                                    Pos2::new(x, tabs_area.bottom()),
+                                ],
+                                egui::Stroke::new(3.0_f32, Color32::from_rgb(80, 190, 255)),
+                            );
                         }
                     }
                     if !primary_down {
+                        if let (Some(source), Some(slot)) = (self.dragging_document, tab_drop_slot)
+                        {
+                            if let Some(target) = tab_reorder_target(&tab_rects, source, slot) {
+                                self.move_document(source, target);
+                            }
+                        }
                         self.dragging_document = None;
                         self.drag_start_position = None;
                     }
@@ -2158,11 +2416,11 @@ impl eframe::App for PixelEditorApp {
 
         egui::SidePanel::left("tools")
             .resizable(false)
-            .exact_width(64.0)
+            .exact_width(54.0)
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(40, 41, 48))
-                    .inner_margin(egui::Margin::symmetric(6, 8)),
+                    .inner_margin(egui::Margin::symmetric(4, 8)),
             )
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
@@ -2360,17 +2618,67 @@ impl eframe::App for PixelEditorApp {
                                         LayerEffect::Contrast(_) => "Contraste",
                                         LayerEffect::Posterize(_) => "Posterizar",
                                     };
-                                    let description = match effect {
-                                        LayerEffect::Brightness(amount)
-                                        | LayerEffect::Contrast(amount) => {
-                                            format!("{label} ({amount})")
+                                    let mut updated_effect = effect.clone();
+                                    let mut effect_changed = false;
+                                    let mut move_to = None;
+                                    let mut remove_effect = false;
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(label);
+                                        match &mut updated_effect {
+                                            LayerEffect::Brightness(amount) => {
+                                                effect_changed = ui
+                                                    .add(
+                                                        egui::DragValue::new(amount)
+                                                            .range(-255..=255),
+                                                    )
+                                                    .changed();
+                                            }
+                                            LayerEffect::Contrast(amount) => {
+                                                effect_changed = ui
+                                                    .add(
+                                                        egui::DragValue::new(amount)
+                                                            .range(-100..=300),
+                                                    )
+                                                    .changed();
+                                            }
+                                            LayerEffect::Posterize(levels) => {
+                                                effect_changed = ui
+                                                    .add(
+                                                        egui::DragValue::new(levels)
+                                                            .range(2..=255)
+                                                            .suffix(" niveles"),
+                                                    )
+                                                    .changed();
+                                            }
+                                            _ => {}
                                         }
-                                        LayerEffect::Posterize(levels) => {
-                                            format!("{label} ({levels} niveles)")
+                                        if index > 0 && ui.small_button("Subir").clicked() {
+                                            move_to = Some(index - 1);
                                         }
-                                        _ => label.to_owned(),
-                                    };
-                                    if ui.small_button(format!("Quitar: {description}")).clicked() {
+                                        if index + 1 < effects.len()
+                                            && ui.small_button("Bajar").clicked()
+                                        {
+                                            move_to = Some(index + 1);
+                                        }
+                                        remove_effect = ui.small_button("Quitar").clicked();
+                                    });
+                                    if effect_changed {
+                                        self.project.begin_edit(&mut self.history);
+                                        self.project.layers[self.project.current_layer].effects
+                                            [index] = updated_effect;
+                                        self.mark_changed();
+                                    }
+                                    if let Some(target) = move_to {
+                                        self.project.begin_edit(&mut self.history);
+                                        self.project.move_layer_effect(
+                                            self.project.current_layer,
+                                            index,
+                                            target,
+                                        );
+                                        self.mark_changed();
+                                        break;
+                                    }
+                                    if remove_effect {
                                         self.project.begin_edit(&mut self.history);
                                         self.project
                                             .remove_layer_effect(self.project.current_layer, index);
@@ -2441,80 +2749,205 @@ impl eframe::App for PixelEditorApp {
                     });
             });
 
-        egui::TopBottomPanel::bottom("timeline")
-            .resizable(true)
-            .default_height(205.0)
-            .min_height(150.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(39, 40, 47))
-                    .inner_margin(egui::Margin::symmetric(10, 7)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    pixelpro_ui::panel_heading(ui, "Animación");
-                    if ui.small_button("+ Fotograma").clicked() {
+        let timeline_panel = if self.timeline_at_top {
+            egui::TopBottomPanel::top("timeline-panel")
+        } else {
+            egui::TopBottomPanel::bottom("timeline-panel")
+        }
+        .frame(
+            egui::Frame::new()
+                .fill(Color32::from_rgb(39, 40, 47))
+                .inner_margin(egui::Margin::symmetric(10, 4)),
+        );
+        let timeline_panel = if self.timeline_expanded {
+            timeline_panel
+                .resizable(true)
+                .default_height(170.0)
+                .min_height(125.0)
+        } else {
+            timeline_panel.resizable(false).exact_height(34.0)
+        };
+        timeline_panel.show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if pixelpro_ui::icon_button(
+                    ui,
+                    false,
+                    if self.timeline_expanded {
+                        pixelpro_ui::UiIcon::TimelineCollapse
+                    } else {
+                        pixelpro_ui::UiIcon::TimelineExpand
+                    },
+                    if self.timeline_expanded {
+                        "Contraer animación"
+                    } else {
+                        "Expandir animación"
+                    },
+                    Vec2::splat(22.0),
+                ) {
+                    self.timeline_expanded = !self.timeline_expanded;
+                    ctx.request_repaint();
+                }
+                if pixelpro_ui::icon_button(
+                    ui,
+                    false,
+                    pixelpro_ui::UiIcon::TimelineMove,
+                    if self.timeline_at_top {
+                        "Mover animación abajo"
+                    } else {
+                        "Mover animación arriba"
+                    },
+                    Vec2::splat(22.0),
+                ) {
+                    self.timeline_at_top = !self.timeline_at_top;
+                    ctx.request_repaint();
+                }
+                pixelpro_ui::panel_heading(ui, "Animación");
+                if self.timeline_expanded {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            let frame_index = self.project.current_frame;
+                            let frame_count = self.project.frames.len();
+                            if pixelpro_ui::icon_button(
+                                ui,
+                                false,
+                                pixelpro_ui::UiIcon::FirstFrame,
+                                "Ir al primer fotograma",
+                                Vec2::splat(26.0),
+                            ) {
+                                self.select_frame(0);
+                            }
+                            if pixelpro_ui::icon_button(
+                                ui,
+                                false,
+                                pixelpro_ui::UiIcon::PreviousFrame,
+                                "Fotograma anterior",
+                                Vec2::splat(26.0),
+                            ) {
+                                if let Some(target_frame) =
+                                    adjacent_frame_index(frame_index, frame_count, true)
+                                {
+                                    self.select_frame(target_frame);
+                                }
+                            }
+                            if pixelpro_ui::icon_button(
+                                ui,
+                                self.playing && self.playback_reverse,
+                                if self.playing && self.playback_reverse {
+                                    pixelpro_ui::UiIcon::Pause
+                                } else {
+                                    pixelpro_ui::UiIcon::PlayReverse
+                                },
+                                if self.playing && self.playback_reverse {
+                                    "Pausar reproducción hacia atrás"
+                                } else {
+                                    "Reproducir hacia atrás"
+                                },
+                                Vec2::splat(26.0),
+                            ) {
+                                self.toggle_playback(true);
+                            }
+                            if pixelpro_ui::icon_button(
+                                ui,
+                                self.playing && !self.playback_reverse,
+                                if self.playing && !self.playback_reverse {
+                                    pixelpro_ui::UiIcon::Pause
+                                } else {
+                                    pixelpro_ui::UiIcon::Play
+                                },
+                                if self.playing && !self.playback_reverse {
+                                    "Pausar reproducción hacia delante"
+                                } else {
+                                    "Reproducir hacia delante"
+                                },
+                                Vec2::splat(26.0),
+                            ) {
+                                self.toggle_playback(false);
+                            }
+                            if pixelpro_ui::icon_button(
+                                ui,
+                                false,
+                                pixelpro_ui::UiIcon::NextFrame,
+                                "Fotograma siguiente",
+                                Vec2::splat(26.0),
+                            ) {
+                                if let Some(target_frame) =
+                                    adjacent_frame_index(frame_index, frame_count, false)
+                                {
+                                    self.select_frame(target_frame);
+                                }
+                            }
+                            if pixelpro_ui::icon_button(
+                                ui,
+                                false,
+                                pixelpro_ui::UiIcon::LastFrame,
+                                "Ir al último fotograma",
+                                Vec2::splat(26.0),
+                            ) {
+                                self.select_frame(frame_count - 1);
+                            }
+                        });
+                    });
+                    if ui.small_button("Añadir fotograma").clicked() {
                         self.project.add_frame(&mut self.history);
                         self.mark_changed();
                     }
-                    if pixelpro_ui::icon_button(
-                        ui,
-                        false,
-                        pixelpro_ui::UiIcon::Minus,
-                        "Eliminar fotograma",
-                        Vec2::splat(22.0),
-                    ) && self.project.remove_current_frame(&mut self.history)
+                    if ui.small_button("Clonar fotograma").clicked() {
+                        self.project.clone_current_frame(&mut self.history);
+                        self.mark_changed();
+                    }
+                    if ui
+                        .add_enabled(
+                            self.project.frames.len() > 1,
+                            egui::Button::new("Eliminar fotograma"),
+                        )
+                        .clicked()
+                        && self.project.remove_current_frame(&mut self.history)
                     {
                         self.mark_changed();
                     }
-                    if pixelpro_ui::icon_button(
-                        ui,
-                        self.playing,
-                        if self.playing {
-                            pixelpro_ui::UiIcon::Pause
-                        } else {
-                            pixelpro_ui::UiIcon::Play
-                        },
-                        if self.playing { "Pausar" } else { "Reproducir" },
-                        Vec2::new(30.0, 24.0),
-                    ) {
-                        self.playing = !self.playing;
-                        self.last_tick = Instant::now();
-                        if self.playing {
-                            self.play_audio_cues();
-                        } else {
-                            self.stop_audio();
+                    ui.separator();
+                    let mut speed_mode = self.project.playback_speed_mode;
+                    ui.selectable_value(&mut speed_mode, PlaybackSpeedMode::FramesPerSecond, "FPS");
+                    ui.selectable_value(&mut speed_mode, PlaybackSpeedMode::Milliseconds, "ms");
+                    if speed_mode != self.project.playback_speed_mode {
+                        self.project.begin_edit(&mut self.history);
+                        self.project.set_playback_speed_mode(speed_mode);
+                        self.mark_changed();
+                    }
+                    if self.project.playback_speed_mode == PlaybackSpeedMode::Milliseconds {
+                        let mut duration_ms = self.project.frame_duration_ms;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut duration_ms)
+                                    .range(1.0..=100_000.0)
+                                    .speed(1.0)
+                                    .max_decimals(0)
+                                    .suffix(" ms"),
+                            )
+                            .changed()
+                        {
+                            self.project.begin_edit(&mut self.history);
+                            self.project.set_frame_duration_ms(duration_ms);
+                            self.mark_changed();
+                        }
+                    } else {
+                        let mut fps = self.project.fps;
+                        let response = ui.add(
+                            egui::DragValue::new(&mut fps)
+                                .range(0.01..=1_000.0)
+                                .speed(1.0)
+                                .max_decimals(3),
+                        );
+                        if response.changed() {
+                            if response.dragged() {
+                                fps = fps.clamp(1.0, 100.0);
+                            }
+                            self.project.begin_edit(&mut self.history);
+                            self.project.set_fps(fps);
+                            self.mark_changed();
                         }
                     }
                     ui.separator();
-                    ui.label("FPS");
-                    let mut fps = self.project.fps;
-                    if ui
-                        .add(egui::DragValue::new(&mut fps).range(1..=60))
-                        .changed()
-                    {
-                        self.project.begin_edit(&mut self.history);
-                        self.project.fps = fps.max(1);
-                        self.project.frames[self.project.current_frame].duration_ms =
-                            1000 / self.project.fps;
-                        self.dirty = true;
-                    }
-                    ui.separator();
-                    ui.label("Duración");
-                    let mut duration_ms =
-                        self.project.frames[self.project.current_frame].duration_ms;
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut duration_ms)
-                                .range(10..=10000)
-                                .suffix(" ms"),
-                        )
-                        .changed()
-                    {
-                        self.project.begin_edit(&mut self.history);
-                        self.project.frames[self.project.current_frame].duration_ms = duration_ms;
-                        self.dirty = true;
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             egui::RichText::new(format!(
@@ -2524,17 +2957,121 @@ impl eframe::App for PixelEditorApp {
                             .weak(),
                         );
                     });
+                }
+            });
+            if self.timeline_expanded {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Capas").small().strong());
+                    if ui.small_button("Añadir capa").clicked() {
+                        self.project.add_layer(&mut self.history);
+                        self.mark_changed();
+                    }
+                    if ui.small_button("Duplicar capa").clicked()
+                        && self.project.duplicate_current_layer(&mut self.history)
+                    {
+                        self.mark_changed();
+                    }
+                    if ui
+                        .add_enabled(
+                            self.project.layers.len() > 1,
+                            egui::Button::new("Eliminar capa"),
+                        )
+                        .on_hover_text("Eliminar la capa seleccionada")
+                        .clicked()
+                        && self.project.remove_current_layer(&mut self.history)
+                    {
+                        self.mark_changed();
+                    }
+                    let layer_index = self.project.current_layer;
+                    if ui
+                        .add_enabled(
+                            layer_index + 1 < self.project.layers.len(),
+                            egui::Button::new("Subir capa"),
+                        )
+                        .on_hover_text("Subir la capa")
+                        .clicked()
+                    {
+                        self.project.begin_edit(&mut self.history);
+                        if self.project.move_layer(layer_index, layer_index + 1) {
+                            self.mark_changed();
+                        }
+                    }
+                    if ui
+                        .add_enabled(layer_index > 0, egui::Button::new("Bajar capa"))
+                        .on_hover_text("Bajar la capa")
+                        .clicked()
+                    {
+                        self.project.begin_edit(&mut self.history);
+                        if self.project.move_layer(layer_index, layer_index - 1) {
+                            self.mark_changed();
+                        }
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Fotograma").small().strong());
+                    let frame_index = self.project.current_frame;
+                    if ui
+                        .add_enabled(frame_index > 0, egui::Button::new("Mover antes"))
+                        .on_hover_text("Mover antes")
+                        .clicked()
+                        && self
+                            .project
+                            .move_frame(frame_index, frame_index - 1, &mut self.history)
+                    {
+                        self.mark_changed();
+                    }
+                    if ui
+                        .add_enabled(
+                            frame_index + 1 < self.project.frames.len(),
+                            egui::Button::new("Mover después"),
+                        )
+                        .on_hover_text("Mover después")
+                        .clicked()
+                        && self
+                            .project
+                            .move_frame(frame_index, frame_index + 1, &mut self.history)
+                    {
+                        self.mark_changed();
+                    }
+                    let is_linked = self.project.frames[frame_index].link_group.is_some();
+                    if ui
+                        .add_enabled(
+                            frame_index > 0
+                                && self.project.frames[frame_index].link_group
+                                    != self.project.frames[frame_index - 1].link_group,
+                            egui::Button::new("Vincular al anterior"),
+                        )
+                        .clicked()
+                    {
+                        if self
+                            .project
+                            .link_frames(frame_index - 1, frame_index, &mut self.history)
+                        {
+                            self.mark_changed();
+                        }
+                    }
+                    if ui
+                        .add_enabled(is_linked, egui::Button::new("Desvincular"))
+                        .clicked()
+                        && self.project.unlink_frame(frame_index, &mut self.history)
+                    {
+                        self.mark_changed();
+                    }
+                    if is_linked {
+                        ui.label("Imagen vinculada");
+                    }
                 });
                 ui.separator();
                 egui::ScrollArea::both()
                     .auto_shrink([false, false])
-                    .max_height(105.0)
                     .show(ui, |ui| {
+                        let mut frame_rects = Vec::new();
+                        let mut layer_rects = Vec::new();
                         egui::Grid::new("timeline-cels")
                             .spacing(Vec2::new(3.0, 3.0))
                             .show(ui, |ui| {
                                 ui.add_sized(
-                                    Vec2::new(128.0, 24.0),
+                                    Vec2::new(188.0, 24.0),
                                     egui::Label::new(
                                         egui::RichText::new("CAPAS / FOTOGRAMAS")
                                             .small()
@@ -2543,60 +3080,72 @@ impl eframe::App for PixelEditorApp {
                                     ),
                                 );
                                 for frame_index in 0..self.project.frames.len() {
-                                    if ui
+                                    let linked =
+                                        self.project.frames[frame_index].link_group.is_some();
+                                    let frame_response = ui
                                         .add_sized(
-                                            Vec2::new(54.0, 24.0),
-                                            egui::Button::new(format!("{:02}", frame_index + 1))
-                                                .selected(
-                                                    self.project.current_frame == frame_index,
-                                                ),
+                                            Vec2::new(68.0, 24.0),
+                                            egui::Button::new(if linked {
+                                                format!("{:02} [L]", frame_index + 1)
+                                            } else {
+                                                format!("{:02}", frame_index + 1)
+                                            })
+                                            .selected(self.project.current_frame == frame_index)
+                                            .sense(Sense::click_and_drag()),
                                         )
-                                        .clicked()
-                                    {
-                                        self.project.current_frame = frame_index;
-                                        self.canvas_texture = None;
-                                        self.onion_texture = None;
+                                        .on_hover_text(if linked {
+                                            "Fotograma con imagen vinculada · Arrastra para reordenar"
+                                        } else {
+                                            "Fotograma independiente · Arrastra para reordenar"
+                                        });
+                                    frame_rects.push(frame_response.rect);
+                                    if frame_response.drag_started() {
+                                        self.dragging_frame = Some(frame_index);
+                                    }
+                                    if frame_response.clicked() && self.dragging_frame.is_none() {
+                                        self.select_frame(frame_index);
                                     }
                                 }
                                 ui.end_row();
                                 for layer_index in (0..self.project.layers.len()).rev() {
-                                    if pixelpro_ui::layer_button(
-                                        ui,
-                                        self.project.current_layer == layer_index,
-                                        &self.project.layers[layer_index].name,
-                                        Vec2::new(128.0, 25.0),
-                                    ) {
-                                        self.project.current_layer = layer_index;
-                                    }
+                                    ui.horizontal(|ui| {
+                                        let visible = self.project.layers[layer_index].visible;
+                                        if ui
+                                            .button(if visible { "Ocultar" } else { "Mostrar" })
+                                            .clicked()
+                                        {
+                                            self.project.begin_edit(&mut self.history);
+                                            self.project.layers[layer_index].visible = !visible;
+                                            self.mark_changed();
+                                        }
+                                        let layer_response = pixelpro_ui::layer_button(
+                                            ui,
+                                            self.project.current_layer == layer_index,
+                                            &self.project.layers[layer_index].name,
+                                            Vec2::new(128.0, 25.0),
+                                        );
+                                        layer_rects.push(layer_response.rect);
+                                        if layer_response.drag_started() {
+                                            self.dragging_layer = Some(layer_index);
+                                        }
+                                        if layer_response.clicked() && self.dragging_layer.is_none() {
+                                            self.project.current_layer = layer_index;
+                                        }
+                                    });
                                     for frame_index in 0..self.project.frames.len() {
-                                        let has_pixels = self.project.frames[frame_index]
-                                            .cels
-                                            .get(layer_index)
-                                            .is_some_and(|cel| {
-                                                cel.pixels.iter().any(|pixel| pixel.0[3] > 0)
-                                            });
                                         let active = self.project.current_frame == frame_index
                                             && self.project.current_layer == layer_index;
                                         let cel_response = ui.add_sized(
-                                            Vec2::new(54.0, 25.0),
+                                            Vec2::new(68.0, 25.0),
                                             egui::Button::new("").selected(active),
                                         );
-                                        pixelpro_ui::paint_icon(
+                                        paint_cel_thumbnail(
                                             ui,
-                                            Rect::from_center_size(
-                                                cel_response.rect.center(),
-                                                Vec2::splat(14.0),
-                                            ),
-                                            if has_pixels {
-                                                pixelpro_ui::UiIcon::Close
-                                            } else {
-                                                pixelpro_ui::UiIcon::Minus
-                                            },
-                                            if active {
-                                                Color32::WHITE
-                                            } else {
-                                                ui.visuals().widgets.inactive.fg_stroke.color
-                                            },
+                                            cel_response.rect,
+                                            &self.project.frames[frame_index].cels[layer_index]
+                                                .pixels,
+                                            self.project.width,
+                                            self.project.height,
                                         );
                                         if cel_response
                                             .on_hover_text(format!(
@@ -2615,49 +3164,86 @@ impl eframe::App for PixelEditorApp {
                                     ui.end_row();
                                 }
                             });
-                    });
-                egui::CollapsingHeader::new("Audio")
-                    .default_open(false)
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Pistas WAV");
-                            ui.label(egui::RichText::new(&self.audio_path).weak());
-                            if ui.small_button("+ Añadir").clicked() {
-                                self.add_audio_cue(ctx);
-                            }
-                            let cues = self.project.audio_cues.clone();
-                            for (index, cue) in cues.iter().enumerate() {
-                                let mut enabled = cue.enabled;
-                                let mut start_frame = cue.start_frame;
-                                let mut remove = false;
-                                ui.group(|ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.checkbox(&mut enabled, "");
-                                        ui.label(&cue.name);
-                                        ui.add(
-                                            egui::DragValue::new(&mut start_frame)
-                                                .range(0..=self.project.frames.len() - 1)
-                                                .prefix("F"),
-                                        );
-                                        remove = ui.small_button("Quitar").clicked();
-                                    });
-                                });
-                                if enabled != cue.enabled || start_frame != cue.start_frame {
-                                    self.project.begin_edit(&mut self.history);
-                                    self.project.audio_cues[index].enabled = enabled;
-                                    self.project.audio_cues[index].start_frame = start_frame;
-                                    self.mark_changed();
-                                }
-                                if remove {
-                                    self.project.begin_edit(&mut self.history);
-                                    self.project.audio_cues.remove(index);
-                                    self.mark_changed();
-                                    break;
-                                }
-                            }
+
+                        let grid_rect = ui.min_rect().intersect(ui.clip_rect());
+                        let pointer_position = ui.input(|input| input.pointer.hover_pos());
+                        let frame_drop_slot = self.dragging_frame.and_then(|_| {
+                            pointer_position.and_then(|pointer| {
+                                timeline_insertion_slot(&frame_rects, pointer, true, grid_rect)
+                            })
                         });
+                        let layer_drop_slot = self.dragging_layer.and_then(|_| {
+                            pointer_position.and_then(|pointer| {
+                                timeline_insertion_slot(&layer_rects, pointer, false, grid_rect)
+                            })
+                        });
+
+                        if let Some(slot) = frame_drop_slot {
+                            if let Some(x) = timeline_insertion_line(&frame_rects, slot, true) {
+                                ui.painter().line_segment(
+                                    [
+                                        Pos2::new(x, frame_rects[0].top()),
+                                        Pos2::new(x, grid_rect.bottom()),
+                                    ],
+                                    egui::Stroke::new(3.0_f32, Color32::from_rgb(80, 190, 255)),
+                                );
+                            }
+                        }
+                        if let Some(slot) = layer_drop_slot {
+                            if let Some(y) = timeline_insertion_line(&layer_rects, slot, false) {
+                                ui.painter().line_segment(
+                                    [Pos2::new(grid_rect.left(), y), Pos2::new(grid_rect.right(), y)],
+                                    egui::Stroke::new(3.0_f32, Color32::from_rgb(80, 190, 255)),
+                                );
+                            }
+                        }
+
+                        if ui.input(|input| {
+                            input.pointer.button_released(egui::PointerButton::Primary)
+                        }) {
+                            if let (Some(source_frame), Some(slot)) =
+                                (self.dragging_frame, frame_drop_slot)
+                            {
+                                if let Some(target_frame) = frame_move_target(
+                                    source_frame,
+                                    slot,
+                                    self.project.frames.len(),
+                                ) {
+                                    if self.project.move_frame(
+                                        source_frame,
+                                        target_frame,
+                                        &mut self.history,
+                                    ) {
+                                        self.mark_changed();
+                                    }
+                                }
+                            }
+                            if let (Some(source_layer), Some(slot)) =
+                                (self.dragging_layer, layer_drop_slot)
+                            {
+                                if let Some(target_layer) = layer_move_target(
+                                    source_layer,
+                                    slot,
+                                    self.project.layers.len(),
+                                ) {
+                                    if source_layer != target_layer {
+                                        self.project.begin_edit(&mut self.history);
+                                        if self.project.move_layer(source_layer, target_layer) {
+                                            self.mark_changed();
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     });
-            });
+            }
+            if ui.input(|input| {
+                input.pointer.button_released(egui::PointerButton::Primary)
+            }) {
+                self.dragging_frame = None;
+                self.dragging_layer = None;
+            }
+        });
 
         egui::TopBottomPanel::bottom("status")
             .exact_height(25.0)
@@ -2773,6 +3359,106 @@ fn stop_wave() {
 impl Drop for PixelEditorApp {
     fn drop(&mut self) {
         stop_wave();
+    }
+}
+
+#[cfg(test)]
+mod timeline_control_tests {
+    use super::{
+        adjacent_frame_index, advance_playback_clock, frame_move_target, layer_move_target,
+        timeline_insertion_line, timeline_insertion_slot,
+    };
+    use eframe::egui::{Pos2, Rect, Vec2};
+    use web_time::{Duration, Instant};
+
+    #[test]
+    fn adjacent_frames_wrap_in_both_directions() {
+        assert_eq!(adjacent_frame_index(0, 3, true), Some(2));
+        assert_eq!(adjacent_frame_index(2, 3, false), Some(0));
+        assert_eq!(adjacent_frame_index(1, 3, true), Some(0));
+        assert_eq!(adjacent_frame_index(1, 3, false), Some(2));
+    }
+
+    #[test]
+    fn adjacent_frame_navigation_handles_empty_and_single_frame_timelines() {
+        assert_eq!(adjacent_frame_index(0, 0, false), None);
+        assert_eq!(adjacent_frame_index(0, 1, true), Some(0));
+        assert_eq!(adjacent_frame_index(0, 1, false), Some(0));
+    }
+
+    #[test]
+    fn timeline_insertion_guides_snap_to_the_middle_of_item_gaps() {
+        let frame_rects = [
+            Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(20.0, 10.0)),
+            Rect::from_min_size(Pos2::new(34.0, 20.0), Vec2::new(20.0, 10.0)),
+        ];
+        let layer_rects = [
+            Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(20.0, 10.0)),
+            Rect::from_min_size(Pos2::new(10.0, 34.0), Vec2::new(20.0, 10.0)),
+        ];
+        let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 100.0));
+
+        let frame_slot = timeline_insertion_slot(&frame_rects, Pos2::new(32.0, 25.0), true, area);
+        assert_eq!(frame_slot, Some(1));
+        assert_eq!(
+            timeline_insertion_line(&frame_rects, frame_slot.unwrap(), true),
+            Some(32.0)
+        );
+
+        let layer_slot = timeline_insertion_slot(&layer_rects, Pos2::new(20.0, 32.0), false, area);
+        assert_eq!(layer_slot, Some(1));
+        assert_eq!(
+            timeline_insertion_line(&layer_rects, layer_slot.unwrap(), false),
+            Some(32.0)
+        );
+    }
+
+    #[test]
+    fn timeline_insertion_slots_map_to_final_frame_and_layer_indices() {
+        assert_eq!(frame_move_target(0, 2, 3), Some(1));
+        assert_eq!(frame_move_target(2, 0, 3), Some(0));
+        assert_eq!(frame_move_target(1, 1, 3), Some(1));
+
+        assert_eq!(layer_move_target(0, 1, 3), Some(1));
+        assert_eq!(layer_move_target(0, 0, 3), Some(2));
+        assert_eq!(layer_move_target(0, 3, 3), Some(0));
+        assert_eq!(layer_move_target(2, 1, 3), Some(2));
+    }
+
+    #[test]
+    fn playback_clock_keeps_its_schedule_after_a_late_update() {
+        let start = Instant::now();
+        let mut last_tick = start;
+        let frame_duration = Duration::from_millis(100);
+
+        assert!(!advance_playback_clock(
+            &mut last_tick,
+            start + Duration::from_millis(99),
+            frame_duration,
+        ));
+        assert!(advance_playback_clock(
+            &mut last_tick,
+            start + Duration::from_millis(350),
+            frame_duration,
+        ));
+        assert_eq!(last_tick, start + Duration::from_millis(100));
+        assert!(advance_playback_clock(
+            &mut last_tick,
+            start + Duration::from_millis(350),
+            frame_duration,
+        ));
+        assert_eq!(last_tick, start + Duration::from_millis(200));
+        assert!(advance_playback_clock(
+            &mut last_tick,
+            start + Duration::from_millis(350),
+            frame_duration,
+        ));
+        assert_eq!(last_tick, start + Duration::from_millis(300));
+        assert!(!advance_playback_clock(
+            &mut last_tick,
+            start + Duration::from_millis(350),
+            frame_duration,
+        ));
     }
 }
 

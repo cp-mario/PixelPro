@@ -2,13 +2,15 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use pixelpro_core::{
-    AudioCue, Cel, Frame, Layer, LayerEffect, OpacityKeyframe, PixelBuffer, PixelProject, Rgba,
-    Tile,
+    AudioCue, Cel, Frame, Layer, LayerEffect, OpacityKeyframe, PixelBuffer, PixelProject,
+    PlaybackSpeedMode, Rgba, Tile,
 };
 use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 8] = b"PIXELPP\0";
-const VERSION: u16 = 1;
+const VERSION: u16 = 4;
+const LINKED_FRAMES_VERSION: u16 = 3;
+const LEGACY_VERSIONS: std::ops::RangeInclusive<u16> = 1..=3;
 const MAX_PROJECT_DATA_SIZE: u64 = 512 * 1024 * 1024;
 const MAX_COLLECTION_ITEMS: usize = 65_535;
 const MAX_DIMENSION: usize = 512;
@@ -39,7 +41,7 @@ pub(super) fn load_project_from_bytes(bytes: &[u8]) -> Result<PixelProject, Stri
         return Err("El archivo no es un proyecto binario .ppr válido.".to_owned());
     }
     let version = u16::from_le_bytes([bytes[8], bytes[9]]);
-    if version != VERSION {
+    if !LEGACY_VERSIONS.contains(&version) && version != VERSION {
         return Err(format!(
             "La versión del proyecto .ppr ({version}) no es compatible."
         ));
@@ -58,7 +60,7 @@ pub(super) fn load_project_from_bytes(bytes: &[u8]) -> Result<PixelProject, Stri
     }
 
     let mut reader = ProjectReader::new(&decompressed);
-    let project = read_project(&mut reader)?;
+    let project = read_project(&mut reader, version)?;
     if reader.remaining() != 0 {
         return Err("El proyecto contiene datos binarios sobrantes o corruptos.".to_owned());
     }
@@ -70,7 +72,15 @@ fn write_project(writer: &mut impl Write, project: &PixelProject) -> Result<(), 
     write_string(writer, &project.name)?;
     write_u32(writer, to_u32(project.width, "ancho")?)?;
     write_u32(writer, to_u32(project.height, "alto")?)?;
-    write_u32(writer, project.fps)?;
+    write_f64(writer, project.fps)?;
+    write_f64(writer, project.frame_duration_ms)?;
+    write_u8(
+        writer,
+        match project.playback_speed_mode {
+            PlaybackSpeedMode::FramesPerSecond => 0,
+            PlaybackSpeedMode::Milliseconds => 1,
+        },
+    )?;
     write_u32(writer, to_u32(project.current_frame, "fotograma actual")?)?;
     write_u32(writer, to_u32(project.current_layer, "capa actual")?)?;
 
@@ -112,7 +122,13 @@ fn write_project(writer: &mut impl Write, project: &PixelProject) -> Result<(), 
 
     write_count(writer, project.frames.len())?;
     for frame in &project.frames {
-        write_u32(writer, frame.duration_ms)?;
+        match frame.link_group {
+            Some(group) => {
+                write_u8(writer, 1)?;
+                write_u32(writer, group)?;
+            }
+            None => write_u8(writer, 0)?,
+        }
         for cel in &frame.cels {
             write_sparse_pixels(writer, &cel.pixels)?;
         }
@@ -167,11 +183,39 @@ fn ensure_pixel_storage_limit(pixel_count: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn read_project(reader: &mut ProjectReader<'_>) -> Result<PixelProject, String> {
+fn read_project(reader: &mut ProjectReader<'_>, version: u16) -> Result<PixelProject, String> {
     let name = reader.read_string()?;
     let width = reader.read_dimension()?;
     let height = reader.read_dimension()?;
-    let fps = reader.read_u32()?;
+    let (fps, frame_duration_ms, playback_speed_mode) = if version >= VERSION {
+        let fps = reader.read_f64()?;
+        let frame_duration_ms = reader.read_f64()?;
+        let playback_speed_mode = match reader.read_u8()? {
+            0 => PlaybackSpeedMode::FramesPerSecond,
+            1 => PlaybackSpeedMode::Milliseconds,
+            _ => return Err("El proyecto contiene una unidad de velocidad no válida.".to_owned()),
+        };
+        (fps, frame_duration_ms, playback_speed_mode)
+    } else {
+        let fps = f64::from(reader.read_u32()?);
+        let (frame_duration_ms, playback_speed_mode) = if version >= LINKED_FRAMES_VERSION {
+            let frame_duration_ms = f64::from(reader.read_u32()?);
+            let playback_speed_mode = match reader.read_u8()? {
+                0 => PlaybackSpeedMode::FramesPerSecond,
+                1 => PlaybackSpeedMode::Milliseconds,
+                _ => {
+                    return Err("El proyecto contiene una unidad de velocidad no válida.".to_owned())
+                }
+            };
+            (frame_duration_ms, playback_speed_mode)
+        } else {
+            (
+                f64::from(((1000 + fps as u32 / 2) / (fps as u32).max(1)).max(1)),
+                PlaybackSpeedMode::FramesPerSecond,
+            )
+        };
+        (fps, frame_duration_ms, playback_speed_mode)
+    };
     let current_frame = reader.read_u32()? as usize;
     let current_layer = reader.read_u32()? as usize;
 
@@ -214,9 +258,15 @@ fn read_project(reader: &mut ProjectReader<'_>) -> Result<PixelProject, String> 
         });
     }
 
-    let frame_minimum = 4usize
-        .checked_add(layer_count.checked_mul(4).ok_or_else(invalid_count)?)
-        .ok_or_else(invalid_count)?;
+    let frame_minimum = if version >= LINKED_FRAMES_VERSION {
+        1usize
+    } else if version == 2 {
+        5usize
+    } else {
+        4usize
+    }
+    .checked_add(layer_count.checked_mul(4).ok_or_else(invalid_count)?)
+    .ok_or_else(invalid_count)?;
     let frame_count = reader.read_count(frame_minimum)?;
     if frame_count == 0 {
         return Err("El proyecto debe contener al menos un fotograma.".to_owned());
@@ -231,14 +281,40 @@ fn read_project(reader: &mut ProjectReader<'_>) -> Result<PixelProject, String> 
     ensure_pixel_storage_limit(cel_pixel_storage)?;
     let mut frames = Vec::with_capacity(frame_count);
     for _ in 0..frame_count {
-        let duration_ms = reader.read_u32()?;
+        let link_group = if version >= LINKED_FRAMES_VERSION {
+            match reader.read_u8()? {
+                0 => None,
+                1 => Some(reader.read_u32()?),
+                _ => {
+                    return Err("El proyecto contiene un enlace de fotograma no válido.".to_owned())
+                }
+            }
+        } else {
+            if version == 2 {
+                reader.read_u32()?;
+                reader.read_bool()?;
+            } else {
+                reader.read_u32()?;
+            }
+            None
+        };
         let mut cels = Vec::with_capacity(layer_count);
         for _ in 0..layer_count {
             cels.push(Cel {
                 pixels: std::sync::Arc::new(reader.read_sparse_pixels(pixel_count)?),
             });
         }
-        frames.push(Frame { cels, duration_ms });
+        if let Some(group) = link_group {
+            if let Some(source) = frames
+                .iter()
+                .find(|frame: &&Frame| frame.link_group == Some(group))
+            {
+                for (cel, source_cel) in cels.iter_mut().zip(&source.cels) {
+                    cel.pixels = std::sync::Arc::clone(&source_cel.pixels);
+                }
+            }
+        }
+        frames.push(Frame { cels, link_group });
     }
 
     let tile_count = reader.read_count(16)?;
@@ -288,6 +364,8 @@ fn read_project(reader: &mut ProjectReader<'_>) -> Result<PixelProject, String> 
         width,
         height,
         fps,
+        frame_duration_ms,
+        playback_speed_mode,
         layers,
         frames,
         current_frame,
@@ -351,6 +429,12 @@ fn write_u8(writer: &mut impl Write, value: u8) -> Result<(), String> {
 }
 
 fn write_u32(writer: &mut impl Write, value: u32) -> Result<(), String> {
+    writer
+        .write_all(&value.to_le_bytes())
+        .map_err(|error| error.to_string())
+}
+
+fn write_f64(writer: &mut impl Write, value: f64) -> Result<(), String> {
     writer
         .write_all(&value.to_le_bytes())
         .map_err(|error| error.to_string())
@@ -420,6 +504,10 @@ impl<'a> ProjectReader<'a> {
 
     fn read_u32(&mut self) -> Result<u32, String> {
         Ok(u32::from_le_bytes(self.read_bytes(4)?.try_into().unwrap()))
+    }
+
+    fn read_f64(&mut self) -> Result<f64, String> {
+        Ok(f64::from_le_bytes(self.read_bytes(8)?.try_into().unwrap()))
     }
 
     fn read_i16(&mut self) -> Result<i16, String> {
@@ -497,5 +585,36 @@ impl<'a> ProjectReader<'a> {
             previous_end = end;
         }
         Ok(pixels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_project_from_bytes, save_project_to_bytes};
+    use pixelpro_core::{History, PixelProject, PlaybackSpeedMode, Rgba};
+
+    #[test]
+    fn project_roundtrip_preserves_global_speed_and_linked_frames() {
+        let mut project = PixelProject::new(1, 1).unwrap();
+        project.set_frame_duration_ms(27.5);
+        project.set_playback_speed_mode(PlaybackSpeedMode::Milliseconds);
+        project.set_pixel(0, 0, Rgba::new(20, 40, 60, 255));
+        let mut history = History::default();
+        project.add_frame(&mut history);
+        assert!(project.link_frames(0, 1, &mut history));
+
+        let bytes = save_project_to_bytes(&project).unwrap();
+        assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), 4);
+        let loaded = load_project_from_bytes(&bytes).unwrap();
+
+        assert_eq!(loaded.frame_duration_ms, 27.5);
+        assert!((loaded.fps - (1000.0 / 27.5)).abs() < 0.000_001);
+        assert_eq!(loaded.playback_speed_mode, PlaybackSpeedMode::Milliseconds);
+        assert_eq!(loaded.frames[0].link_group, loaded.frames[1].link_group);
+        assert!(std::sync::Arc::ptr_eq(
+            &loaded.frames[0].cels[0].pixels,
+            &loaded.frames[1].cels[0].pixels
+        ));
+        assert_eq!(loaded.pixel_in(1, 0, 0, 0), Rgba::new(20, 40, 60, 255));
     }
 }

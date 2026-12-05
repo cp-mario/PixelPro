@@ -6,7 +6,15 @@ pub enum UiIcon {
     EyeClosed,
     Layer,
     Play,
+    PlayReverse,
     Pause,
+    FirstFrame,
+    PreviousFrame,
+    NextFrame,
+    LastFrame,
+    TimelineCollapse,
+    TimelineExpand,
+    TimelineMove,
     Undo,
     Redo,
     ToolSelect,
@@ -73,7 +81,7 @@ pub fn tool_button(
     extra_hint: Option<&str>,
 ) -> Option<egui::PointerButton> {
     let response = ui.add_sized(
-        Vec2::new(50.0, 34.0),
+        Vec2::new(42.0, 34.0),
         egui::Button::new("").fill(Color32::from_rgb(44, 46, 54)),
     );
     let left_half = Rect::from_min_max(
@@ -98,7 +106,7 @@ pub fn tool_button(
         Color32::from_rgb(203, 205, 214)
     };
     if let Some(icon) = tool_icon(label) {
-        let icon_rect = Rect::from_center_size(response.rect.center(), Vec2::splat(19.0));
+        let icon_rect = Rect::from_center_size(response.rect.center(), Vec2::splat(17.0));
         paint_icon(ui, icon_rect, icon, color);
     }
     let border = if response.hovered() {
@@ -141,7 +149,39 @@ fn icon_asset(icon: UiIcon) -> (&'static str, &'static [u8]) {
         ),
         UiIcon::Layer => ("layer", include_bytes!("../../../assets/icons/layer.svg")),
         UiIcon::Play => ("play", include_bytes!("../../../assets/icons/play.svg")),
+        UiIcon::PlayReverse => (
+            "play-reverse",
+            include_bytes!("../../../assets/icons/play-reverse.svg"),
+        ),
         UiIcon::Pause => ("pause", include_bytes!("../../../assets/icons/pause.svg")),
+        UiIcon::FirstFrame => (
+            "first-frame",
+            include_bytes!("../../../assets/icons/first-frame.svg"),
+        ),
+        UiIcon::PreviousFrame => (
+            "previous-frame",
+            include_bytes!("../../../assets/icons/previous-frame.svg"),
+        ),
+        UiIcon::NextFrame => (
+            "next-frame",
+            include_bytes!("../../../assets/icons/next-frame.svg"),
+        ),
+        UiIcon::LastFrame => (
+            "last-frame",
+            include_bytes!("../../../assets/icons/last-frame.svg"),
+        ),
+        UiIcon::TimelineCollapse => (
+            "timeline-collapse",
+            include_bytes!("../../../assets/icons/timeline-collapse.svg"),
+        ),
+        UiIcon::TimelineExpand => (
+            "timeline-expand",
+            include_bytes!("../../../assets/icons/timeline-expand.svg"),
+        ),
+        UiIcon::TimelineMove => (
+            "timeline-move",
+            include_bytes!("../../../assets/icons/timeline-move.svg"),
+        ),
         UiIcon::Undo => ("undo", include_bytes!("../../../assets/icons/undo.svg")),
         UiIcon::Redo => ("redo", include_bytes!("../../../assets/icons/redo.svg")),
         UiIcon::ToolSelect => (
@@ -240,8 +280,13 @@ pub fn icon_button(
     response.on_hover_text(tooltip).clicked()
 }
 
-pub fn layer_button(ui: &mut egui::Ui, selected: bool, name: &str, size: Vec2) -> bool {
-    let response = ui.add_sized(size, egui::Button::new("").selected(selected));
+pub fn layer_button(ui: &mut egui::Ui, selected: bool, name: &str, size: Vec2) -> egui::Response {
+    let response = ui.add_sized(
+        size,
+        egui::Button::new("")
+            .selected(selected)
+            .sense(egui::Sense::click_and_drag()),
+    );
     let color = if selected {
         Color32::WHITE
     } else {
@@ -259,7 +304,7 @@ pub fn layer_button(ui: &mut egui::Ui, selected: bool, name: &str, size: Vec2) -
         FontId::proportional(12.0),
         color,
     );
-    response.on_hover_text(name).clicked()
+    response.on_hover_text(format!("{name} · Arrastra para reordenar"))
 }
 
 fn tool_icon(label: &str) -> Option<UiIcon> {
@@ -405,7 +450,7 @@ pub fn color_picker(
             .min_size(Vec2::new(300.0, 360.0))
             .movable(true)
             .collapsible(false)
-            .resizable(true)
+            .resizable(false)
             .open(&mut open)
             .show(&ctx, |ui| {
                 ui.set_min_width(280.0);
