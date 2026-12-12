@@ -2,8 +2,8 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use pixelpro_core::{
-    AudioCue, Cel, Frame, Layer, LayerEffect, OpacityKeyframe, PixelBuffer, PixelProject,
-    PlaybackSpeedMode, Rgba, Tile,
+    AudioCue, Cel, Frame, Layer, LayerEffect, OpacityKeyframe, PixelBuffer, PixelData,
+    PixelProject, PlaybackSpeedMode, Rgba, Tile,
 };
 use std::io::{self, Read, Write};
 
@@ -130,7 +130,7 @@ fn write_project(writer: &mut impl Write, project: &PixelProject) -> Result<(), 
             None => write_u8(writer, 0)?,
         }
         for cel in &frame.cels {
-            write_sparse_pixels(writer, &cel.pixels)?;
+            write_sparse_pixel_data(writer, &cel.pixels)?;
         }
     }
 
@@ -301,7 +301,9 @@ fn read_project(reader: &mut ProjectReader<'_>, version: u16) -> Result<PixelPro
         let mut cels = Vec::with_capacity(layer_count);
         for _ in 0..layer_count {
             cels.push(Cel {
-                pixels: std::sync::Arc::new(reader.read_sparse_pixels(pixel_count)?),
+                pixels: std::sync::Arc::new(PixelData::new(
+                    reader.read_sparse_pixels(pixel_count)?,
+                )),
             });
         }
         if let Some(group) = link_group {
@@ -400,6 +402,42 @@ fn write_sparse_pixels(writer: &mut impl Write, pixels: &[Rgba]) -> Result<(), S
                 .write_all(&pixel.0)
                 .map_err(|error| error.to_string())?;
         }
+    }
+    Ok(())
+}
+
+fn write_sparse_pixel_data(writer: &mut impl Write, pixels: &PixelData) -> Result<(), String> {
+    let run_count = pixels
+        .iter()
+        .enumerate()
+        .filter(|(index, pixel)| pixel.0[3] != 0 && (*index == 0 || pixels[*index - 1].0[3] == 0))
+        .count();
+    write_u32(writer, to_u32(run_count, "cantidad de secuencias")?)?;
+
+    let mut index = 0;
+    while index < pixels.len() {
+        if pixels[index].0[3] == 0 {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < pixels.len() && pixels[index].0[3] != 0 {
+            index += 1;
+        }
+        write_u32(writer, to_u32(start, "posición de pixel")?)?;
+        write_u32(writer, to_u32(index - start, "longitud de secuencia")?)?;
+        let mut write_result = Ok(());
+        pixels.for_each_chunk_in_range(start..index, |chunk| {
+            if write_result.is_ok() {
+                for pixel in chunk {
+                    write_result = writer.write_all(&pixel.0);
+                    if write_result.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        write_result.map_err(|error| error.to_string())?;
     }
     Ok(())
 }

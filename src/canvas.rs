@@ -3,6 +3,26 @@ use super::*;
 const ACTIVE_CURSOR_OUTLINE_WIDTH: f32 = 1.5;
 const INACTIVE_CURSOR_OUTLINE_WIDTH: f32 = 3.0;
 
+pub(super) fn visible_grid_line_indices(
+    canvas_start: f32,
+    clip_start: f32,
+    clip_end: f32,
+    scale: f32,
+    canvas_size: usize,
+    step: usize,
+) -> std::iter::StepBy<std::ops::RangeInclusive<usize>> {
+    if !scale.is_finite() || scale <= 0.0 || clip_start >= clip_end {
+        return (1..=0).step_by(1);
+    }
+
+    let start = ((clip_start - canvas_start) / scale).ceil().max(0.0) as usize;
+    let end = ((clip_end - canvas_start) / scale)
+        .floor()
+        .clamp(0.0, canvas_size as f32) as usize;
+    let step = step.max(1);
+    (start.div_ceil(step) * step..=end).step_by(step)
+}
+
 pub(super) fn tool_cursor_colors(right_button_active: bool) -> (Color32, Color32) {
     if right_button_active {
         (Color32::LIGHT_GRAY, Color32::WHITE)
@@ -101,6 +121,9 @@ impl PixelEditorApp {
         outline_color: Color32,
         outline_width: f32,
     ) {
+        if tool == Tool::Hand {
+            return;
+        }
         if is_brush_tool(tool) {
             self.paint_brush_cursor(
                 tool,
@@ -270,7 +293,8 @@ impl PixelEditorApp {
             | Tool::FilledRectangle
             | Tool::Ellipse
             | Tool::FilledEllipse
-            | Tool::Select => false,
+            | Tool::Select
+            | Tool::Hand => false,
         }
     }
 
@@ -400,6 +424,7 @@ impl PixelEditorApp {
         let settings = self.settings_snapshot();
         let available = ui.available_size();
         let (viewport, canvas_hover_response) = ui.allocate_exact_size(available, Sense::hover());
+        let keyboard_input_captured = ctx.wants_keyboard_input();
         if self.fit_canvas_requested {
             let margin = canvas_fit_margin(viewport.size());
             let fit_width = (viewport.width() - margin * 2.0).max(1.0);
@@ -442,12 +467,19 @@ impl PixelEditorApp {
                 input.pointer.button_pressed(egui::PointerButton::Middle),
                 input.pointer.button_down(egui::PointerButton::Middle),
                 input.pointer.button_released(egui::PointerButton::Middle),
-                input.key_down(egui::Key::Space),
+                input.key_down(egui::Key::Space) && !keyboard_input_captured,
                 input.pointer.delta(),
                 canvas_wheel_input(&input.events, input.modifiers.ctrl),
             )
         });
-        let pan_gesture_down = canvas_pan_gesture_active(middle_down, space_down, primary_down);
+        let pan_gesture_down = canvas_pan_gesture_active(
+            middle_down,
+            space_down,
+            primary_down,
+            secondary_down,
+            self.left_tool,
+            self.right_tool,
+        );
         let viewport_pointer = canvas_pointer_is_active(
             pointer_pos,
             viewport,
@@ -537,6 +569,20 @@ impl PixelEditorApp {
             canvas_hover_response.contains_pointer(),
             response.contains_pointer() || response.dragged(),
         );
+        let active_hand_tool = if secondary_down {
+            self.right_tool == Tool::Hand
+        } else {
+            self.left_tool == Tool::Hand
+        };
+        if canvas_pointer.is_some() && active_hand_tool {
+            ui.output_mut(|output| {
+                output.cursor_icon = if pan_active {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                };
+            });
+        }
         let painter = ui.painter_at(viewport);
         painter.rect_filled(viewport, 0.0, settings.workspace_background);
         painter.rect_filled(rect, 3.0, Color32::from_rgb(24, 27, 35));
@@ -578,15 +624,33 @@ impl PixelEditorApp {
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
-        if settings.pixel_grid_enabled && scale >= settings.pixel_grid_min_zoom {
-            for x in 0..=self.project.width {
+        let visible_rect = viewport.intersect(rect);
+        if visible_rect.is_positive()
+            && settings.pixel_grid_enabled
+            && scale >= settings.pixel_grid_min_zoom
+        {
+            for x in visible_grid_line_indices(
+                rect.left(),
+                visible_rect.left(),
+                visible_rect.right(),
+                scale,
+                self.project.width,
+                1,
+            ) {
                 let xpos = rect.left() + x as f32 * scale;
                 painter.line_segment(
                     [Pos2::new(xpos, rect.top()), Pos2::new(xpos, rect.bottom())],
                     (0.5, settings.pixel_grid_color),
                 );
             }
-            for y in 0..=self.project.height {
+            for y in visible_grid_line_indices(
+                rect.top(),
+                visible_rect.top(),
+                visible_rect.bottom(),
+                scale,
+                self.project.height,
+                1,
+            ) {
                 let ypos = rect.top() + y as f32 * scale;
                 painter.line_segment(
                     [Pos2::new(rect.left(), ypos), Pos2::new(rect.right(), ypos)],
@@ -594,16 +658,30 @@ impl PixelEditorApp {
                 );
             }
         }
-        if settings.show_tile_grid {
+        if visible_rect.is_positive() && settings.show_tile_grid {
             let tile_color = Color32::from_rgba_unmultiplied(235, 190, 90, 150);
-            for x in (0..=self.project.width).step_by(settings.tile_size.max(1)) {
+            for x in visible_grid_line_indices(
+                rect.left(),
+                visible_rect.left(),
+                visible_rect.right(),
+                scale,
+                self.project.width,
+                settings.tile_size,
+            ) {
                 let xpos = rect.left() + x as f32 * scale;
                 painter.line_segment(
                     [Pos2::new(xpos, rect.top()), Pos2::new(xpos, rect.bottom())],
                     (1.0, tile_color),
                 );
             }
-            for y in (0..=self.project.height).step_by(settings.tile_size.max(1)) {
+            for y in visible_grid_line_indices(
+                rect.top(),
+                visible_rect.top(),
+                visible_rect.bottom(),
+                scale,
+                self.project.height,
+                settings.tile_size,
+            ) {
                 let ypos = rect.top() + y as f32 * scale;
                 painter.line_segment(
                     [Pos2::new(rect.left(), ypos), Pos2::new(rect.right(), ypos)],

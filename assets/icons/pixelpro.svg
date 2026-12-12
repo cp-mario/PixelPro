@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 64 64">
+  <title>pixelpro.svg</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M2.498 0 L61.502 0 C62.882 0 64 1.118 64 2.498 L64 61.502 C64 62.882 62.882 64 61.502 64 L2.498 64 C1.118 64 0 62.882 0 61.502 L0 2.498 C0 1.118 1.118 0 2.498 0 Z" fill="#191b25"/>
+    <rect x="8.927" y="8.927" width="20.686" height="20.686" fill="#f28b8b"/>
+    <rect x="34.387" y="8.927" width="20.686" height="20.686" fill="#44fff9"/>
+    <rect x="8.927" y="34.387" width="20.686" height="20.686" fill="#f2da8a"/>
+    <rect x="34.387" y="34.387" width="20.686" height="20.686" fill="#f2f4ff"/>
+  </g>
+</svg>

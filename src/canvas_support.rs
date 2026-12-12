@@ -1,5 +1,34 @@
 use super::*;
 
+pub(super) fn onion_skin_pixel(
+    previous: Rgba,
+    next: Rgba,
+    previous_color: Color32,
+    next_color: Color32,
+    opacity: u8,
+) -> Color32 {
+    let previous_alpha = previous.0[3] as u16 * opacity as u16 / 255;
+    let next_alpha = next.0[3] as u16 * opacity as u16 / 255;
+    let next_contribution = next_alpha * (255 - previous_alpha) / 255;
+    let output_alpha = previous_alpha + next_contribution;
+    if output_alpha == 0 {
+        return Color32::TRANSPARENT;
+    }
+
+    let channel = |previous_channel: u8, next_channel: u8| {
+        ((previous_channel as u16 * previous_alpha
+            + next_channel as u16 * next_contribution
+            + output_alpha / 2)
+            / output_alpha) as u8
+    };
+    Color32::from_rgba_unmultiplied(
+        channel(previous_color.r(), next_color.r()),
+        channel(previous_color.g(), next_color.g()),
+        channel(previous_color.b(), next_color.b()),
+        output_alpha as u8,
+    )
+}
+
 pub(super) fn ui_scale_commit_triggered(
     drag_stopped: bool,
     lost_focus: bool,
@@ -15,23 +44,26 @@ impl PixelEditorApp {
         if !settings.onion_skin || self.project.frames.len() < 2 || self.onion_texture.is_some() {
             return;
         }
-        let previous = if self.project.current_frame == 0 {
-            self.project.frames.len() - 1
+        let frame_count = self.project.frames.len();
+        let previous_frame = (self.project.current_frame + frame_count - 1) % frame_count;
+        let next_frame = (self.project.current_frame + 1) % frame_count;
+        let previous_pixels = self.project.composite(previous_frame);
+        let next_pixels = if previous_frame == next_frame {
+            vec![Rgba::TRANSPARENT; previous_pixels.len()]
         } else {
-            self.project.current_frame - 1
+            self.project.composite(next_frame)
         };
-        let pixels = self
-            .project
-            .composite(previous)
+        let pixels = previous_pixels
             .into_iter()
-            .map(|mut pixel| {
-                if pixel.0[3] > 0 {
-                    pixel.0[0] = settings.onion_color.r();
-                    pixel.0[1] = settings.onion_color.g();
-                    pixel.0[2] = settings.onion_color.b();
-                    pixel.0[3] = settings.onion_opacity;
-                }
-                Color32::from_rgba_unmultiplied(pixel.0[0], pixel.0[1], pixel.0[2], pixel.0[3])
+            .zip(next_pixels)
+            .map(|(previous, next)| {
+                onion_skin_pixel(
+                    previous,
+                    next,
+                    settings.onion_color,
+                    settings.onion_next_color,
+                    settings.onion_opacity,
+                )
             })
             .collect();
         let image = egui::ColorImage {
@@ -121,7 +153,8 @@ impl PixelEditorApp {
         ui.add_space(8.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Lienzo y transparencia");
-            ui.checkbox(
+            app_checkbox(
+                ui,
                 &mut settings.checkerboard_enabled,
                 "Mostrar tablero de transparencia",
             );
@@ -156,7 +189,8 @@ impl PixelEditorApp {
 
             ui.separator();
             ui.heading("Cuadrícula de píxeles");
-            ui.checkbox(
+            app_checkbox(
+                ui,
                 &mut settings.pixel_grid_enabled,
                 "Mostrar cuadrícula en el lienzo",
             );
@@ -174,17 +208,14 @@ impl PixelEditorApp {
                     );
                 });
             });
-            ui.checkbox(&mut settings.show_tile_grid, "Mostrar guías de tile");
+            app_checkbox(ui, &mut settings.show_tile_grid, "Mostrar guías de tile");
             ui.add_enabled_ui(settings.show_tile_grid, |ui| {
                 ui.add(egui::Slider::new(&mut settings.tile_size, 1..=64).text("Tamaño de tile"));
             });
 
             ui.separator();
             ui.heading("Animación");
-            if ui
-                .checkbox(&mut settings.onion_skin, "Activar onion skin")
-                .changed()
-            {
+            if app_checkbox(ui, &mut settings.onion_skin, "Activar onion skin").changed() {
                 settings.onion_settings_changed = true;
             }
             ui.add_enabled_ui(settings.onion_skin, |ui| {
@@ -194,6 +225,16 @@ impl PixelEditorApp {
                         ui,
                         "settings_onion_color",
                         &mut settings.onion_color,
+                    ) {
+                        settings.onion_settings_changed = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Color de fotograma siguiente");
+                    if pixelpro_color_picker::color_picker(
+                        ui,
+                        "settings_onion_next_color",
+                        &mut settings.onion_next_color,
                     ) {
                         settings.onion_settings_changed = true;
                     }
@@ -213,7 +254,8 @@ impl PixelEditorApp {
 
             ui.separator();
             ui.heading("Herramientas");
-            ui.checkbox(
+            app_checkbox(
+                ui,
                 &mut settings.remember_tool_settings_per_document,
                 "Conservar ajustes de herramienta por lienzo durante la sesión",
             );
@@ -254,7 +296,8 @@ impl PixelEditorApp {
             ) {
                 settings.applied_ui_scale = settings.ui_scale;
             }
-            ui.checkbox(
+            app_checkbox(
+                ui,
                 &mut settings.crosshair_cursor,
                 "Usar cursor en cruz sobre el lienzo",
             );

@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2};
 use pixelpro_core::{
     brush_shape_contains_pixel, for_each_line_point, BrushShape, History, LayerEffect, PixelBuffer,
-    PixelFilter, PixelProject, PlaybackSpeedMode, Region, Rgba, Transform,
+    PixelData, PixelFilter, PixelProject, PlaybackSpeedMode, Region, Rgba, Transform,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -23,8 +23,128 @@ const MIN_CANVAS_FIT_MARGIN: f32 = 4.0;
 const MIN_CHECKER_SCREEN_SIZE: f32 = 1.25;
 const BRUSH_SCROLL_STEP: f32 = 40.0;
 const MIDDLE_CLICK_MAX_DISTANCE: f32 = 4.0;
+const TIMELINE_ROW_HEIGHT: f32 = 25.0;
+const DOCUMENT_TAB_MAX_WIDTH: f32 = 220.0;
+const DOCUMENT_TAB_HEIGHT: f32 = 24.0;
 
-fn paint_cel_thumbnail(ui: &egui::Ui, rect: Rect, pixels: &[Rgba], width: usize, height: usize) {
+fn text_width(ui: &egui::Ui, text: &str, font_id: &egui::FontId, color: Color32) -> f32 {
+    ui.fonts(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font_id.clone(), color)
+            .size()
+            .x
+    })
+}
+
+fn with_rounded_editor_style(
+    ui: &mut egui::Ui,
+    add_editor: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> egui::Response {
+    let radius = egui::CornerRadius::same(4);
+    let old_radii = {
+        let widgets = &ui.style().visuals.widgets;
+        (
+            widgets.inactive.corner_radius,
+            widgets.inactive.expansion,
+            widgets.hovered.corner_radius,
+            widgets.hovered.expansion,
+            widgets.active.corner_radius,
+            widgets.active.expansion,
+        )
+    };
+    {
+        let widgets = &mut ui.style_mut().visuals.widgets;
+        widgets.inactive.corner_radius = radius;
+        widgets.inactive.expansion = 0.0;
+        widgets.hovered.corner_radius = radius;
+        widgets.hovered.expansion = 0.0;
+        widgets.active.corner_radius = radius;
+        widgets.active.expansion = 0.0;
+    }
+
+    let response = add_editor(ui);
+
+    {
+        let widgets = &mut ui.style_mut().visuals.widgets;
+        widgets.inactive.corner_radius = old_radii.0;
+        widgets.inactive.expansion = old_radii.1;
+        widgets.hovered.corner_radius = old_radii.2;
+        widgets.hovered.expansion = old_radii.3;
+        widgets.active.corner_radius = old_radii.4;
+        widgets.active.expansion = old_radii.5;
+    }
+    response
+}
+
+fn truncate_text_to_width(
+    ui: &egui::Ui,
+    text: &str,
+    font_id: &egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> String {
+    if text_width(ui, text, font_id, color) <= max_width {
+        return text.to_owned();
+    }
+
+    let ellipsis = "…";
+    if text_width(ui, ellipsis, font_id, color) > max_width {
+        return String::new();
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut low = 0;
+    let mut high = chars.len();
+    while low < high {
+        let middle = (low + high + 1) / 2;
+        let mut candidate: String = chars[..middle].iter().collect();
+        candidate.push_str(ellipsis);
+        if text_width(ui, &candidate, font_id, color) <= max_width {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+
+    loop {
+        let mut truncated: String = chars[..low].iter().collect();
+        truncated.push_str(ellipsis);
+        if text_width(ui, &truncated, font_id, color) <= max_width {
+            return truncated;
+        }
+        if low == 0 {
+            return String::new();
+        }
+        low -= 1;
+    }
+}
+
+fn app_checkbox(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> egui::Response {
+    let response = ui.checkbox(checked, text);
+    if *checked {
+        let (_, checkbox_rect) = ui.spacing().icon_rectangles(response.rect);
+        ui.painter().rect_filled(
+            checkbox_rect,
+            ui.style().visuals.widgets.inactive.corner_radius,
+            ui.visuals().widgets.noninteractive.fg_stroke.color,
+        );
+        let mark_rect = checkbox_rect.shrink(checkbox_rect.width() * 0.25);
+        ui.painter().add(egui::Shape::line(
+            vec![
+                Pos2::new(mark_rect.left(), mark_rect.center().y),
+                Pos2::new(
+                    mark_rect.left() + mark_rect.width() * 0.35,
+                    mark_rect.bottom(),
+                ),
+                Pos2::new(mark_rect.right(), mark_rect.top()),
+            ],
+            egui::Stroke::new(1.7_f32, ui.visuals().extreme_bg_color),
+        ));
+    }
+    response
+}
+
+fn paint_cel_thumbnail(ui: &egui::Ui, rect: Rect, pixels: &PixelData, width: usize, height: usize) {
     if width == 0 || height == 0 || pixels.len() != width * height {
         return;
     }
@@ -794,6 +914,10 @@ fn is_brush_tool(tool: Tool) -> bool {
     matches!(tool, Tool::Pencil | Tool::Eraser)
 }
 
+fn editor_shortcuts_enabled(wants_keyboard_input: bool) -> bool {
+    !wants_keyboard_input
+}
+
 fn should_continue_stroke(tool: Option<Tool>, button_down: bool, response_dragged: bool) -> bool {
     button_down && (tool.is_some_and(is_brush_tool) || response_dragged)
 }
@@ -942,8 +1066,18 @@ fn pending_brush_button(
     }
 }
 
-fn canvas_pan_gesture_active(middle_down: bool, space_down: bool, primary_down: bool) -> bool {
-    middle_down || (space_down && primary_down)
+fn canvas_pan_gesture_active(
+    middle_down: bool,
+    space_down: bool,
+    primary_down: bool,
+    secondary_down: bool,
+    left_tool: Tool,
+    right_tool: Tool,
+) -> bool {
+    middle_down
+        || (space_down && primary_down)
+        || (primary_down && left_tool == Tool::Hand)
+        || (secondary_down && right_tool == Tool::Hand)
 }
 
 fn assign_tool_to_button(
@@ -1004,6 +1138,7 @@ enum Tool {
     Ellipse,
     FilledEllipse,
     Select,
+    Hand,
 }
 
 impl Tool {
@@ -1019,6 +1154,7 @@ impl Tool {
             Self::Ellipse => 7,
             Self::FilledEllipse => 8,
             Self::Select => 9,
+            Self::Hand => 10,
         }
     }
 
@@ -1034,11 +1170,12 @@ impl Tool {
             Self::Ellipse => "Círculo sin relleno",
             Self::FilledEllipse => "Círculo relleno",
             Self::Select => "Selección",
+            Self::Hand => "Mano",
         }
     }
 }
 
-const TOOL_COUNT: usize = 10;
+const TOOL_COUNT: usize = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ToolSettings {
@@ -1106,6 +1243,7 @@ struct EditorSettings {
     workspace_background: Color32,
     onion_skin: bool,
     onion_color: Color32,
+    onion_next_color: Color32,
     onion_opacity: u8,
     playback_speed: f32,
     ui_scale: f32,
@@ -1132,6 +1270,7 @@ impl Default for EditorSettings {
             workspace_background: Color32::from_rgb(31, 32, 38),
             onion_skin: false,
             onion_color: Color32::from_rgb(255, 55, 120),
+            onion_next_color: Color32::from_rgb(89, 214, 210),
             onion_opacity: 110,
             playback_speed: 1.0,
             ui_scale: 1.0,
@@ -1151,6 +1290,12 @@ fn restore_all_settings(settings: &mut EditorSettings) {
     settings.show_settings = show_settings;
     settings.applied_ui_scale = settings.ui_scale;
     settings.onion_settings_changed = true;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RenameTarget {
+    Document(usize),
+    Layer(usize),
 }
 
 struct PixelEditorApp {
@@ -1180,6 +1325,9 @@ struct PixelEditorApp {
     dragging_document: Option<usize>,
     drag_start_position: Option<Pos2>,
     drag_pointer_offset_x: f32,
+    rename_target: Option<RenameTarget>,
+    rename_buffer: String,
+    rename_focus_requested: bool,
     project_path: String,
     #[cfg(not(target_arch = "wasm32"))]
     export_path: String,
@@ -1260,6 +1408,9 @@ impl Default for PixelEditorApp {
             dragging_document: None,
             drag_start_position: None,
             drag_pointer_offset_x: 0.0,
+            rename_target: None,
+            rename_buffer: String::new(),
+            rename_focus_requested: false,
             project_path: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             export_path: String::new(),
@@ -1305,6 +1456,9 @@ impl PixelEditorApp {
     fn switch_document(&mut self, index: usize) {
         if index >= self.documents.len() || index == self.active_document {
             return;
+        }
+        if self.rename_target.is_some() {
+            self.finish_rename(false);
         }
 
         let previous_index = self.active_document;
@@ -1479,7 +1633,8 @@ impl PixelEditorApp {
             | Tool::Picker
             | Tool::FilledRectangle
             | Tool::FilledEllipse
-            | Tool::Select => {
+            | Tool::Select
+            | Tool::Hand => {
                 ui.label(egui::RichText::new("Sin propiedades configurables").weak());
             }
         }
@@ -1570,6 +1725,9 @@ impl PixelEditorApp {
     fn request_close_document(&mut self, index: usize) {
         if self.documents.len() <= 1 || index >= self.documents.len() {
             return;
+        }
+        if self.rename_target.is_some() {
+            self.finish_rename(false);
         }
 
         let dirty = if index == self.active_document {
@@ -1816,6 +1974,57 @@ impl PixelEditorApp {
         self.onion_texture = None;
     }
 
+    fn start_rename(&mut self, target: RenameTarget, current_name: &str) {
+        if self.rename_target.is_some_and(|active| active != target) {
+            self.finish_rename(false);
+        }
+        self.rename_target = Some(target);
+        self.rename_buffer = current_name.to_owned();
+        self.rename_focus_requested = true;
+    }
+
+    fn finish_rename(&mut self, cancel: bool) {
+        let target = self.rename_target.take();
+        let name = std::mem::take(&mut self.rename_buffer);
+        self.rename_focus_requested = false;
+        if cancel {
+            return;
+        }
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+
+        match target {
+            Some(RenameTarget::Document(index)) if index == self.active_document => {
+                if self.project.name != name {
+                    self.project.begin_edit(&mut self.history);
+                    self.project.name = name;
+                    self.mark_changed();
+                }
+            }
+            Some(RenameTarget::Document(index)) => {
+                if let Some(document) = self.documents.get_mut(index) {
+                    if document.project.name != name {
+                        document.project.begin_edit(&mut document.history);
+                        document.project.name = name;
+                        document.dirty = true;
+                    }
+                }
+            }
+            Some(RenameTarget::Layer(index)) => {
+                if let Some(layer) = self.project.layers.get(index) {
+                    if layer.name != name {
+                        self.project.begin_edit(&mut self.history);
+                        self.project.layers[index].name = name;
+                        self.mark_changed();
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
     fn mark_brush_changed(&mut self, tool: Tool, from: (isize, isize), to: (isize, isize)) {
         self.dirty = true;
         let Some(region) = brush_damage_region(
@@ -1889,9 +2098,13 @@ impl eframe::App for PixelEditorApp {
         pixelpro_ui::apply_theme(ctx);
         ctx.set_zoom_factor(settings.applied_ui_scale);
 
+        let shortcuts_enabled = editor_shortcuts_enabled(ctx.wants_keyboard_input());
         ctx.input(|input| {
             if input.modifiers.command && input.key_pressed(egui::Key::S) {
                 self.save_project(ctx);
+            }
+            if !shortcuts_enabled {
+                return;
             }
             let undo_pressed = input.modifiers.command
                 && !input.modifiers.shift
@@ -1975,13 +2188,16 @@ impl eframe::App for PixelEditorApp {
             if input.key_pressed(egui::Key::M) {
                 self.left_tool = Tool::Select;
             }
+            if input.key_pressed(egui::Key::H) {
+                self.left_tool = Tool::Hand;
+            }
         });
 
         let toolbar_settings = Arc::clone(&self.settings);
         egui::TopBottomPanel::top("toolbar")
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(36, 37, 44))
+                    .fill(Color32::from_rgb(31, 33, 43))
                     .inner_margin(egui::Margin::symmetric(10, 4)),
             )
             .show(ctx, |ui| {
@@ -2098,10 +2314,9 @@ impl eframe::App for PixelEditorApp {
                             let mut settings = toolbar_settings
                                 .lock()
                                 .expect("estado de ajustes bloqueado");
-                            let onion_changed = ui
-                                .checkbox(&mut settings.onion_skin, "Onion skin")
-                                .changed();
-                            ui.checkbox(&mut settings.show_tile_grid, "Guías de tile");
+                            let onion_changed =
+                                app_checkbox(ui, &mut settings.onion_skin, "Onion skin").changed();
+                            app_checkbox(ui, &mut settings.show_tile_grid, "Guías de tile");
                             ui.add(egui::Slider::new(&mut settings.tile_size, 1..=64).text("Tile"));
                             onion_changed
                         };
@@ -2252,56 +2467,152 @@ impl eframe::App for PixelEditorApp {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 for index in 0..self.documents.len() {
-                                    let (project, dirty) = if index == self.active_document {
-                                        (&self.project, self.dirty)
+                                    let (project_name, project_width, project_height, dirty) =
+                                        if index == self.active_document {
+                                            (
+                                                self.project.name.clone(),
+                                                self.project.width,
+                                                self.project.height,
+                                                self.dirty,
+                                            )
                                     } else {
                                         let document = &self.documents[index];
-                                        (&document.project, document.dirty)
+                                        (
+                                            document.project.name.clone(),
+                                            document.project.width,
+                                            document.project.height,
+                                            document.dirty,
+                                        )
                                     };
-                                    if self.pending_close_document.is_some() {
-                                        ui.label(format!(
-                                            "{} · {} × {}",
-                                            project.name, project.width, project.height
-                                        ));
-                                        continue;
-                                    }
-
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
+                                        let is_renaming = self.rename_target
+                                            == Some(RenameTarget::Document(index));
+                                        let mut finish_rename = false;
+                                        let mut cancel_rename = false;
                                         let text_color =
                                             ui.visuals().widgets.inactive.fg_stroke.color;
+                                        let font_id = ui.style().text_styles
+                                            [&egui::TextStyle::Button]
+                                            .clone();
+                                        let metadata =
+                                            format!(" · {} × {}", project_width, project_height);
+                                        let trailing_space = "    ";
+                                        let button_padding = ui.spacing().button_padding.x;
+                                        let metadata_width =
+                                            text_width(ui, &metadata, &font_id, text_color);
+                                        let trailing_width =
+                                            text_width(ui, trailing_space, &font_id, text_color);
+                                        let max_name_width = (DOCUMENT_TAB_MAX_WIDTH
+                                            - button_padding * 2.0
+                                            - 24.0
+                                            - metadata_width
+                                            - trailing_width)
+                                            .max(0.0);
+                                        let display_name = truncate_text_to_width(
+                                            ui,
+                                            &project_name,
+                                            &font_id,
+                                            text_color,
+                                            max_name_width,
+                                        );
+                                        let tab_width = (button_padding * 2.0
+                                            + 24.0
+                                            + text_width(
+                                                ui,
+                                                &display_name,
+                                                &font_id,
+                                                text_color,
+                                            )
+                                            + metadata_width
+                                            + trailing_width)
+                                            .min(DOCUMENT_TAB_MAX_WIDTH);
                                         let mut title = egui::text::LayoutJob::default();
                                         title.append(
-                                            &project.name,
+                                            &display_name,
                                             0.0,
                                             egui::TextFormat {
+                                                font_id: font_id.clone(),
                                                 color: text_color,
                                                 italics: dirty,
                                                 ..Default::default()
                                             },
                                         );
                                         title.append(
-                                            &format!(" · {} × {}", project.width, project.height),
+                                            &metadata,
                                             0.0,
                                             egui::TextFormat {
+                                                font_id: font_id.clone(),
                                                 color: text_color,
                                                 ..Default::default()
                                             },
                                         );
                                         title.append(
-                                            "    ",
+                                            trailing_space,
                                             0.0,
                                             egui::TextFormat {
+                                                font_id: font_id.clone(),
                                                 color: Color32::from_rgb(190, 193, 205),
                                                 ..Default::default()
                                             },
                                         );
-                                        let response = ui.add(
-                                            egui::Button::new(title)
-                                                .selected(index == self.active_document)
-                                                .corner_radius(egui::CornerRadius::same(6))
-                                                .sense(Sense::click_and_drag()),
-                                        );
+                                        let response = if self.pending_close_document.is_some() {
+                                            ui.add_sized(
+                                                Vec2::new(tab_width, DOCUMENT_TAB_HEIGHT),
+                                                egui::Label::new(title).truncate(),
+                                            )
+                                        } else {
+                                            let response = ui.add_sized(
+                                                Vec2::new(tab_width, DOCUMENT_TAB_HEIGHT),
+                                                egui::Button::new(title)
+                                                    .selected(index == self.active_document)
+                                                    .corner_radius(egui::CornerRadius::same(6))
+                                                    .sense(Sense::click_and_drag())
+                                                    .small()
+                                                    .min_size(Vec2::new(0.0, DOCUMENT_TAB_HEIGHT))
+                                                    .truncate(),
+                                            );
+                                            if is_renaming {
+                                                let edit_rect = Rect::from_min_max(
+                                                    Pos2::new(
+                                                        response.rect.left() + button_padding,
+                                                        response.rect.top(),
+                                                    ),
+                                                    Pos2::new(
+                                                        tab_close_hover_rect(response.rect).left(),
+                                                        response.rect.bottom(),
+                                                    ),
+                                                );
+                                                let edit_response = with_rounded_editor_style(
+                                                    ui,
+                                                    |ui| {
+                                                        ui.put(
+                                                            edit_rect,
+                                                            egui::TextEdit::singleline(
+                                                                &mut self.rename_buffer,
+                                                            )
+                                                            .font(font_id.clone())
+                                                            .min_size(edit_rect.size())
+                                                            .desired_width(edit_rect.width())
+                                                            .vertical_align(egui::Align::Center)
+                                                            .hint_text("Nombre del proyecto"),
+                                                        )
+                                                    },
+                                                );
+                                                if self.rename_focus_requested {
+                                                    edit_response.request_focus();
+                                                    self.rename_focus_requested = false;
+                                                }
+                                                finish_rename = edit_response.lost_focus()
+                                                    || ui.input(|input| {
+                                                        input.key_pressed(egui::Key::Enter)
+                                                    });
+                                                cancel_rename = ui.input(|input| {
+                                                    input.key_pressed(egui::Key::Escape)
+                                                });
+                                            }
+                                            response
+                                        };
                                         let close_hover_rect = tab_close_hover_rect(response.rect);
                                         let close_rect = close_hover_rect;
                                         let close_hovered = response
@@ -2324,22 +2635,25 @@ impl eframe::App for PixelEditorApp {
                                                 Color32::from_rgb(190, 193, 205)
                                             },
                                         );
-                                        let (primary_pressed, press_origin) = ui.input(|input| {
-                                            (
-                                                input
-                                                    .pointer
-                                                    .button_pressed(egui::PointerButton::Primary),
-                                                input.pointer.press_origin(),
-                                            )
-                                        });
-                                        if primary_pressed
-                                            && press_origin.is_some_and(|origin| {
-                                                response.rect.contains(origin)
-                                            })
-                                        {
-                                            pressed_document = press_origin.map(|origin| {
-                                                (index, origin, response.rect.center().x)
-                                            });
+                                        if !is_renaming {
+                                            let (primary_pressed, press_origin) =
+                                                ui.input(|input| {
+                                                    (
+                                                        input.pointer.button_pressed(
+                                                            egui::PointerButton::Primary,
+                                                        ),
+                                                        input.pointer.press_origin(),
+                                                    )
+                                                });
+                                            if primary_pressed
+                                                && press_origin.is_some_and(|origin| {
+                                                    response.rect.contains(origin)
+                                                })
+                                            {
+                                                pressed_document = press_origin.map(|origin| {
+                                                    (index, origin, response.rect.center().x)
+                                                });
+                                            }
                                         }
                                         tab_rects.push(response.rect);
                                         if response.clicked()
@@ -2349,7 +2663,27 @@ impl eframe::App for PixelEditorApp {
                                         {
                                             close_document = Some(index);
                                         }
-                                        response.on_hover_text("Cerrar dibujo");
+                                        if !is_renaming
+                                            && response.double_clicked()
+                                            && response.interact_pointer_pos().is_some_and(
+                                                |position| !close_rect.contains(position),
+                                            )
+                                        {
+                                            self.start_rename(
+                                                RenameTarget::Document(index),
+                                                &project_name,
+                                            );
+                                        }
+                                        if cancel_rename {
+                                            self.finish_rename(true);
+                                        } else if finish_rename {
+                                            self.finish_rename(false);
+                                        }
+                                        response.on_hover_text(if is_renaming {
+                                            "Intro confirma · Escape cancela"
+                                        } else {
+                                            "Doble clic para renombrar · arrastra para reordenar · X para cerrar"
+                                        });
                                     });
                                 }
                             });
@@ -2417,7 +2751,7 @@ impl eframe::App for PixelEditorApp {
             .exact_width(54.0)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(40, 41, 48))
+                    .fill(Color32::from_rgb(36, 38, 49))
                     .inner_margin(egui::Margin::symmetric(4, 8)),
             )
             .show(ctx, |ui| {
@@ -2435,6 +2769,7 @@ impl eframe::App for PixelEditorApp {
                         (Tool::FilledRectangle, "Rectángulo relleno", ""),
                         (Tool::Ellipse, "Elipse", ""),
                         (Tool::FilledEllipse, "Círculo relleno", ""),
+                        (Tool::Hand, "Mano", "H"),
                     ] {
                         if let Some(button) = pixelpro_ui::tool_button(
                             ui,
@@ -2462,7 +2797,7 @@ impl eframe::App for PixelEditorApp {
             .min_width(230.0)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(40, 41, 48))
+                    .fill(Color32::from_rgb(36, 38, 49))
                     .inner_margin(egui::Margin::symmetric(10, 8)),
             )
             .show(ctx, |ui| {
@@ -2517,7 +2852,7 @@ impl eframe::App for PixelEditorApp {
                                 }
                                 ui.horizontal(|ui| {
                                     ui.label("Opacidad");
-                                    ui.checkbox(&mut self.record_opacity, "Clave");
+                                    app_checkbox(ui, &mut self.record_opacity, "Clave");
                                 });
                                 let mut opacity =
                                     self.project.layer_opacity_at(layer_index, frame_index) as f32
@@ -2749,7 +3084,7 @@ impl eframe::App for PixelEditorApp {
 
         let timeline_panel = egui::TopBottomPanel::bottom("timeline-panel").frame(
             egui::Frame::new()
-                .fill(Color32::from_rgb(39, 40, 47))
+                .fill(Color32::from_rgb(31, 33, 43))
                 .inner_margin(egui::Margin::symmetric(10, 4)),
         );
         let timeline_panel = if self.timeline_expanded {
@@ -3058,7 +3393,7 @@ impl eframe::App for PixelEditorApp {
                             .spacing(Vec2::new(3.0, 3.0))
                             .show(ui, |ui| {
                                 ui.add_sized(
-                                    Vec2::new(188.0, 24.0),
+                                    Vec2::new(160.0, TIMELINE_ROW_HEIGHT),
                                     egui::Label::new(
                                         egui::RichText::new("CAPAS / FOTOGRAMAS")
                                             .small()
@@ -3071,7 +3406,7 @@ impl eframe::App for PixelEditorApp {
                                         self.project.frames[frame_index].link_group.is_some();
                                     let frame_response = ui
                                         .add_sized(
-                                            Vec2::new(68.0, 24.0),
+                                            Vec2::new(68.0, TIMELINE_ROW_HEIGHT),
                                             egui::Button::new(if linked {
                                                 format!("{:02} [L]", frame_index + 1)
                                             } else {
@@ -3097,26 +3432,119 @@ impl eframe::App for PixelEditorApp {
                                 for layer_index in (0..self.project.layers.len()).rev() {
                                     ui.horizontal(|ui| {
                                         let visible = self.project.layers[layer_index].visible;
-                                        if ui
-                                            .button(if visible { "Ocultar" } else { "Mostrar" })
-                                            .clicked()
-                                        {
+                                        if pixelpro_ui::icon_button(
+                                            ui,
+                                            visible,
+                                            if visible {
+                                                pixelpro_ui::UiIcon::EyeOpen
+                                            } else {
+                                                pixelpro_ui::UiIcon::EyeClosed
+                                            },
+                                            if visible {
+                                                "Ocultar capa"
+                                            } else {
+                                                "Mostrar capa"
+                                            },
+                                            Vec2::new(25.0, 25.0),
+                                        ) {
                                             self.project.begin_edit(&mut self.history);
                                             self.project.layers[layer_index].visible = !visible;
                                             self.mark_changed();
                                         }
-                                        let layer_response = pixelpro_ui::layer_button(
-                                            ui,
-                                            self.project.current_layer == layer_index,
-                                            &self.project.layers[layer_index].name,
-                                            Vec2::new(128.0, 25.0),
-                                        );
-                                        layer_rects.push(layer_response.rect);
+                                        let is_renaming = self.rename_target
+                                            == Some(RenameTarget::Layer(layer_index));
+                                        let layer_name = self.project.layers[layer_index].name.clone();
+                                        let mut finish_rename = false;
+                                        let mut cancel_rename = false;
+                                        let (layer_response, layer_rect) = if is_renaming {
+                                            let (icon_response, response) = ui
+                                                .horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                                    let icon_response = ui.add_sized(
+                                                        Vec2::new(26.0, 25.0),
+                                                        egui::Button::new("").selected(
+                                                            self.project.current_layer
+                                                                == layer_index,
+                                                        ),
+                                                    );
+                                                    pixelpro_ui::paint_icon(
+                                                        ui,
+                                                        Rect::from_center_size(
+                                                            icon_response.rect.center(),
+                                                            Vec2::splat(18.0),
+                                                        ),
+                                                        pixelpro_ui::UiIcon::Layer,
+                                                        if self.project.current_layer == layer_index {
+                                                            Color32::WHITE
+                                                        } else {
+                                                            Color32::from_rgb(203, 205, 214)
+                                                        },
+                                                    );
+                                                    let edit_size =
+                                                        Vec2::new(102.0, TIMELINE_ROW_HEIGHT);
+                                                    let response = with_rounded_editor_style(
+                                                        ui,
+                                                        |ui| {
+                                                            ui.add_sized(
+                                                                edit_size,
+                                                                egui::TextEdit::singleline(
+                                                                    &mut self.rename_buffer,
+                                                                )
+                                                                .font(egui::FontId::proportional(
+                                                                    12.0,
+                                                                ))
+                                                                .min_size(edit_size)
+                                                                .vertical_align(egui::Align::Center)
+                                                                .hint_text("Nombre de capa"),
+                                                            )
+                                                        },
+                                                    );
+                                                    (icon_response, response)
+                                                })
+                                                .inner;
+                                            if self.rename_focus_requested {
+                                                response.request_focus();
+                                                self.rename_focus_requested = false;
+                                            }
+                                            finish_rename = response.lost_focus()
+                                                || ui.input(|input| {
+                                                    input.key_pressed(egui::Key::Enter)
+                                                });
+                                            cancel_rename = ui.input(|input| {
+                                                input.key_pressed(egui::Key::Escape)
+                                            });
+                                            let layer_rect = icon_response.rect.union(response.rect);
+                                            (response, layer_rect)
+                                        } else {
+                                            let response = pixelpro_ui::layer_button(
+                                                ui,
+                                                self.project.current_layer == layer_index,
+                                                &layer_name,
+                                                Vec2::new(128.0, 25.0),
+                                            );
+                                            let layer_rect = response.rect;
+                                            (response, layer_rect)
+                                        };
+                                        layer_rects.push(layer_rect);
                                         if layer_response.drag_started() {
                                             self.dragging_layer = Some(layer_index);
                                         }
-                                        if layer_response.clicked() && self.dragging_layer.is_none() {
+                                        if !is_renaming
+                                            && layer_response.clicked()
+                                            && self.dragging_layer.is_none()
+                                        {
                                             self.project.current_layer = layer_index;
+                                        }
+                                        if !is_renaming && layer_response.double_clicked() {
+                                            self.start_rename(
+                                                RenameTarget::Layer(layer_index),
+                                                &layer_name,
+                                            );
+                                        }
+                                        if cancel_rename {
+                                            self.finish_rename(true);
+                                        } else if finish_rename {
+                                            self.finish_rename(false);
                                         }
                                     });
                                     for frame_index in 0..self.project.frames.len() {
@@ -3352,8 +3780,9 @@ impl Drop for PixelEditorApp {
 #[cfg(test)]
 mod timeline_control_tests {
     use super::{
-        adjacent_frame_index, advance_playback_clock, frame_move_target, layer_move_target,
-        timeline_insertion_line, timeline_insertion_slot,
+        adjacent_frame_index, advance_playback_clock, canvas_pan_gesture_active,
+        editor_shortcuts_enabled, frame_move_target, layer_move_target, timeline_insertion_line,
+        timeline_insertion_slot, Tool,
     };
     use eframe::egui::{Pos2, Rect, Vec2};
     use web_time::{Duration, Instant};
@@ -3364,6 +3793,56 @@ mod timeline_control_tests {
         assert_eq!(adjacent_frame_index(2, 3, false), Some(0));
         assert_eq!(adjacent_frame_index(1, 3, true), Some(0));
         assert_eq!(adjacent_frame_index(1, 3, false), Some(2));
+    }
+
+    #[test]
+    fn editor_shortcuts_yield_when_a_text_field_has_focus() {
+        assert!(editor_shortcuts_enabled(false));
+        assert!(!editor_shortcuts_enabled(true));
+    }
+
+    #[test]
+    fn hand_tool_and_existing_gestures_pan_the_canvas() {
+        assert!(canvas_pan_gesture_active(
+            false,
+            false,
+            true,
+            false,
+            Tool::Hand,
+            Tool::Pencil,
+        ));
+        assert!(canvas_pan_gesture_active(
+            false,
+            false,
+            false,
+            true,
+            Tool::Pencil,
+            Tool::Hand,
+        ));
+        assert!(canvas_pan_gesture_active(
+            true,
+            false,
+            false,
+            false,
+            Tool::Pencil,
+            Tool::Pencil,
+        ));
+        assert!(canvas_pan_gesture_active(
+            false,
+            true,
+            true,
+            false,
+            Tool::Pencil,
+            Tool::Pencil,
+        ));
+        assert!(!canvas_pan_gesture_active(
+            false,
+            false,
+            true,
+            false,
+            Tool::Pencil,
+            Tool::Hand,
+        ));
     }
 
     #[test]
@@ -3450,10 +3929,60 @@ mod timeline_control_tests {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn pixelpro_native_icon() -> egui::IconData {
+    let size = 64_u32;
+    let mut rgba = vec![0_u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let corner_x = if x < 12 {
+                Some(11 - x)
+            } else if x >= 52 {
+                Some(x - 52)
+            } else {
+                None
+            };
+            let corner_y = if y < 12 {
+                Some(11 - y)
+            } else if y >= 52 {
+                Some(y - 52)
+            } else {
+                None
+            };
+            if let (Some(dx), Some(dy)) = (corner_x, corner_y) {
+                if dx * dx + dy * dy > 121 {
+                    continue;
+                }
+            }
+            let color = if (15..28).contains(&x) && (15..28).contains(&y) {
+                [139, 158, 242, 255]
+            } else if (31..44).contains(&x) && (15..28).contains(&y) {
+                [89, 214, 210, 255]
+            } else if (15..28).contains(&x) && (31..44).contains(&y) {
+                [181, 138, 242, 255]
+            } else if (31..44).contains(&x) && (31..44).contains(&y) {
+                [242, 244, 255, 255]
+            } else if (47..51).contains(&x) && (31..44).contains(&y) {
+                [89, 97, 123, 255]
+            } else {
+                [25, 27, 37, 255]
+            };
+            let offset = ((y * size + x) * 4) as usize;
+            rgba[offset..offset + 4].copy_from_slice(&color);
+        }
+    }
+    egui::IconData {
+        rgba,
+        width: size,
+        height: size,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PixelPro · Editor de pixel art")
+            .with_icon(pixelpro_native_icon())
             .with_decorations(false)
             .with_inner_size([1440.0, 920.0])
             .with_min_inner_size([1000.0, 700.0]),

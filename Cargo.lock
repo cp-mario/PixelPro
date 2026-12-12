@@ -2043,7 +2043,7 @@ dependencies = [
 name = "pixelpro-color-picker"
 version = "0.1.0"
 dependencies = [
- "eframe",
+ "egui",
  "egui_extras",
 ]
 

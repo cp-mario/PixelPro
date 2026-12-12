@@ -34,7 +34,7 @@ impl PixelProject {
             }],
             frames: vec![Frame {
                 cels: vec![Cel {
-                    pixels: Arc::new(vec![Rgba::TRANSPARENT; pixel_count]),
+                    pixels: Arc::new(PixelData::new(vec![Rgba::TRANSPARENT; pixel_count])),
                 }],
                 link_group: None,
             }],
@@ -92,10 +92,12 @@ impl PixelProject {
                 for y in 0..copied_height {
                     let old_row = y * self.width;
                     let new_row = y * width;
-                    pixels[new_row..new_row + copied_width]
-                        .copy_from_slice(&cel.pixels[old_row..old_row + copied_width]);
+                    cel.pixels.copy_range_to(
+                        old_row..old_row + copied_width,
+                        &mut pixels[new_row..new_row + copied_width],
+                    );
                 }
-                cel.pixels = Arc::new(pixels);
+                cel.pixels = Arc::new(PixelData::new(pixels));
             }
         }
         self.width = width;
@@ -470,13 +472,16 @@ impl PixelProject {
         if !region.fits(self.width, self.height) {
             return None;
         }
-        let mut pixels = Vec::with_capacity(region.width * region.height);
+        let mut pixels = vec![Rgba::TRANSPARENT; region.width * region.height];
         for y in region.y..region.y + region.height {
             let start = y * self.width + region.x;
-            pixels.extend_from_slice(
-                &self.frames[self.current_frame].cels[self.current_layer].pixels
-                    [start..start + region.width],
-            );
+            let output_start = (y - region.y) * region.width;
+            self.frames[self.current_frame].cels[self.current_layer]
+                .pixels
+                .copy_range_to(
+                    start..start + region.width,
+                    &mut pixels[output_start..output_start + region.width],
+                );
         }
         Some(PixelBuffer {
             width: region.width,
@@ -761,7 +766,10 @@ impl PixelProject {
         });
         for frame in &mut self.frames {
             frame.cels.push(Cel {
-                pixels: Arc::new(vec![Rgba::TRANSPARENT; self.width * self.height]),
+                pixels: Arc::new(PixelData::new(vec![
+                    Rgba::TRANSPARENT;
+                    self.width * self.height
+                ])),
             });
         }
         self.current_layer = self.layers.len() - 1;
@@ -858,7 +866,10 @@ impl PixelProject {
                 .layers
                 .iter()
                 .map(|_| Cel {
-                    pixels: Arc::new(vec![Rgba::TRANSPARENT; self.width * self.height]),
+                    pixels: Arc::new(PixelData::new(vec![
+                        Rgba::TRANSPARENT;
+                        self.width * self.height
+                    ])),
                 })
                 .collect(),
             link_group: None,
@@ -1081,13 +1092,18 @@ impl PixelProject {
             for row in 0..region.height {
                 let source_start = (region.y + row) * self.width + region.x;
                 let output_start = row * region.width;
-                for (dst, source) in output[output_start..output_start + region.width]
-                    .iter_mut()
-                    .zip(&cel.pixels[source_start..source_start + region.width])
-                {
-                    let source = Self::apply_layer_effects(*source, &layer.effects);
-                    *dst = Self::composite_over(*dst, source, opacity);
-                }
+                let mut output_index = output_start;
+                cel.pixels.for_each_chunk_in_range(
+                    source_start..source_start + region.width,
+                    |pixels| {
+                        for source in pixels {
+                            let source = Self::apply_layer_effects(*source, &layer.effects);
+                            let dst = &mut output[output_index];
+                            *dst = Self::composite_over(*dst, source, opacity);
+                            output_index += 1;
+                        }
+                    },
+                );
             }
         }
         output
@@ -1517,7 +1533,7 @@ mod tests {
     fn rejects_invalid_dimensions_and_project_shapes() {
         assert!(PixelProject::new(0, 16).is_err());
         let mut project = PixelProject::new(2, 2).unwrap();
-        Arc::make_mut(&mut project.frames[0].cels[0].pixels).pop();
+        project.frames[0].cels[0].pixels = Arc::new(PixelData::new(vec![Rgba::TRANSPARENT; 3]));
         assert!(project.validate().is_err());
         assert!(PixelBuffer::new(2, 2, vec![Rgba::TRANSPARENT]).is_err());
     }

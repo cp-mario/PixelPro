@@ -2,3 +2,7 @@
 name = "pixelpro-core"
 version = "0.1.0"
 edition = "2021"
+
+[[bench]]
+name = "core_workloads"
+harness = false

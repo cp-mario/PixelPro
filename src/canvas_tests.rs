@@ -1,5 +1,19 @@
 use super::*;
 
+#[test]
+fn grid_line_indices_are_limited_to_the_visible_canvas_area() {
+    let visible_pixels: Vec<_> =
+        canvas::visible_grid_line_indices(-500.0, 100.0, 200.0, 10.0, 100, 1).collect();
+    let visible_tiles: Vec<_> =
+        canvas::visible_grid_line_indices(-500.0, 100.0, 200.0, 10.0, 100, 16).collect();
+    let outside_canvas: Vec<_> =
+        canvas::visible_grid_line_indices(0.0, 2_000.0, 2_100.0, 10.0, 100, 1).collect();
+
+    assert_eq!(visible_pixels, (60..=70).collect::<Vec<_>>());
+    assert_eq!(visible_tiles, vec![64]);
+    assert!(outside_canvas.is_empty());
+}
+
 fn run_canvas_input_frame(
     context: &egui::Context,
     app: &mut PixelEditorApp,
@@ -54,6 +68,38 @@ fn switching_drawings_restores_canvas_history_and_dirty_state() {
     app.switch_document(1);
     assert_eq!((app.project.width, app.project.height), (16, 8));
     assert_eq!(app.project.pixel(2, 3), Rgba::TRANSPARENT);
+}
+
+#[test]
+fn renaming_a_layer_updates_its_name_and_can_be_undone() {
+    let mut app = PixelEditorApp::default();
+    app.start_rename(RenameTarget::Layer(0), "Capa 1");
+    app.rename_buffer = "  Fondo  ".to_owned();
+
+    app.finish_rename(false);
+
+    assert_eq!(app.project.layers[0].name, "Fondo");
+    assert!(app.dirty);
+    assert!(app.project.undo(&mut app.history));
+    assert_eq!(app.project.layers[0].name, "Capa 1");
+}
+
+#[test]
+fn renaming_an_inactive_document_marks_that_tab_dirty() {
+    let mut app = PixelEditorApp::default();
+    app.open_document_tab(
+        PixelProject::new(16, 8).unwrap(),
+        String::new(),
+        "Nuevo dibujo".to_owned(),
+    );
+    app.start_rename(RenameTarget::Document(0), "Sin título");
+    app.rename_buffer = "Dibujo principal".to_owned();
+
+    app.finish_rename(false);
+
+    assert_eq!(app.documents[0].project.name, "Dibujo principal");
+    assert!(app.documents[0].dirty);
+    assert!(!app.dirty);
 }
 
 #[test]
@@ -318,10 +364,38 @@ fn active_mouse_button_controls_tool_cursor_outline_colors() {
 
 #[test]
 fn canvas_can_pan_with_middle_button_or_space_and_primary_drag() {
-    assert!(canvas_pan_gesture_active(true, false, false));
-    assert!(canvas_pan_gesture_active(false, true, true));
-    assert!(!canvas_pan_gesture_active(false, true, false));
-    assert!(!canvas_pan_gesture_active(false, false, true));
+    assert!(canvas_pan_gesture_active(
+        true,
+        false,
+        false,
+        false,
+        Tool::Pencil,
+        Tool::Pencil,
+    ));
+    assert!(canvas_pan_gesture_active(
+        false,
+        true,
+        true,
+        false,
+        Tool::Pencil,
+        Tool::Pencil,
+    ));
+    assert!(!canvas_pan_gesture_active(
+        false,
+        true,
+        false,
+        false,
+        Tool::Pencil,
+        Tool::Pencil,
+    ));
+    assert!(!canvas_pan_gesture_active(
+        false,
+        false,
+        true,
+        false,
+        Tool::Pencil,
+        Tool::Pencil,
+    ));
 }
 
 #[test]
@@ -329,6 +403,43 @@ fn fit_margin_shrinks_for_small_viewports() {
     assert_eq!(canvas_fit_margin(Vec2::new(1_440.0, 920.0)), 32.0);
     assert_eq!(canvas_fit_margin(Vec2::new(100.0, 80.0)), 4.0);
     assert!(canvas_fit_margin(Vec2::new(320.0, 240.0)) < 32.0);
+}
+
+#[test]
+fn onion_skin_combines_neighbor_frames_and_preserves_pixel_alpha() {
+    let previous_color = Color32::from_rgb(255, 0, 0);
+    let next_color = Color32::from_rgb(0, 0, 255);
+    let blended = canvas_support::onion_skin_pixel(
+        Rgba::new(0, 0, 0, 255),
+        Rgba::new(0, 0, 0, 255),
+        previous_color,
+        next_color,
+        128,
+    );
+    assert!(blended.r() > blended.b());
+    assert!(blended.b() > 0);
+    assert!(blended.a() > 128);
+
+    let translucent = canvas_support::onion_skin_pixel(
+        Rgba::new(0, 0, 0, 128),
+        Rgba::TRANSPARENT,
+        previous_color,
+        next_color,
+        128,
+    );
+    assert_eq!(translucent.a(), 64);
+    assert!(translucent.r() > translucent.g());
+
+    assert_eq!(
+        canvas_support::onion_skin_pixel(
+            Rgba::TRANSPARENT,
+            Rgba::TRANSPARENT,
+            previous_color,
+            next_color,
+            128,
+        ),
+        Color32::TRANSPARENT
+    );
 }
 
 #[test]

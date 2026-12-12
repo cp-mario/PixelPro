@@ -1,6 +1,6 @@
 use flate2::read::ZlibDecoder;
 use gif::{Encoder, Frame as GifFrame, Repeat};
-use pixelpro_core::{Cel, Frame, Layer, PixelBuffer, PixelProject, Rgba};
+use pixelpro_core::{Cel, Frame, Layer, PixelBuffer, PixelData, PixelProject, Rgba};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
@@ -440,7 +440,10 @@ pub fn import_aseprite_from_bytes(bytes: &[u8], name: &str) -> Result<PixelProje
         let mut frame = Frame {
             cels: (0..project.layers.len())
                 .map(|_| Cel {
-                    pixels: std::sync::Arc::new(vec![Rgba::TRANSPARENT; width * height]),
+                    pixels: std::sync::Arc::new(PixelData::new(vec![
+                        Rgba::TRANSPARENT;
+                        width * height
+                    ])),
                 })
                 .collect(),
             link_group: None,

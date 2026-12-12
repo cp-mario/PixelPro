@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Vec2};
+use egui::{self, Color32, FontId, Pos2, Rect, Vec2};
 
 #[derive(Clone, Copy)]
 pub enum UiIcon {
@@ -27,6 +27,7 @@ pub enum UiIcon {
     ToolFilledRectangle,
     ToolEllipse,
     ToolFilledEllipse,
+    ToolHand,
     WindowMinimize,
     WindowMaximize,
     WindowRestore,
@@ -39,35 +40,35 @@ pub enum UiIcon {
 pub fn apply_theme(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
     let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = Color32::from_rgb(39, 40, 47);
-    visuals.panel_fill = Color32::from_rgb(43, 44, 51);
-    visuals.extreme_bg_color = Color32::from_rgb(29, 30, 36);
-    visuals.faint_bg_color = Color32::from_rgb(48, 49, 57);
-    visuals.selection.bg_fill = Color32::from_rgb(73, 91, 147);
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(117, 143, 222));
-    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(43, 44, 51);
+    visuals.window_fill = Color32::from_rgb(31, 33, 43);
+    visuals.panel_fill = Color32::from_rgb(36, 38, 49);
+    visuals.extreme_bg_color = Color32::from_rgb(24, 26, 34);
+    visuals.faint_bg_color = Color32::from_rgb(44, 47, 60);
+    visuals.selection.bg_fill = Color32::from_rgb(69, 84, 132);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(139, 158, 242));
+    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(36, 38, 49);
     visuals.widgets.noninteractive.fg_stroke =
-        egui::Stroke::new(1.0_f32, Color32::from_rgb(202, 204, 213));
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(52, 53, 61);
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(207, 210, 222));
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(48, 51, 64);
     visuals.widgets.inactive.fg_stroke =
-        egui::Stroke::new(1.0_f32, Color32::from_rgb(198, 200, 209));
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(64, 65, 74));
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(65, 68, 80);
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(204, 207, 220));
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(64, 68, 84));
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(61, 65, 82);
     visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.hovered.bg_stroke =
-        egui::Stroke::new(1.0_f32, Color32::from_rgb(101, 117, 164));
-    visuals.widgets.active.bg_fill = Color32::from_rgb(76, 96, 153);
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(128, 145, 210));
+    visuals.widgets.active.bg_fill = Color32::from_rgb(73, 91, 147);
     visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.open.bg_fill = Color32::from_rgb(54, 57, 68);
 
     let mut style = (*ctx.style()).clone();
     style.visuals = visuals;
-    style.spacing.item_spacing = Vec2::new(6.0, 5.0);
-    style.spacing.button_padding = Vec2::new(8.0, 4.0);
-    style.spacing.interact_size = Vec2::new(22.0, 22.0);
+    style.spacing.item_spacing = Vec2::new(7.0, 6.0);
+    style.spacing.button_padding = Vec2::new(9.0, 5.0);
+    style.spacing.interact_size = Vec2::new(24.0, 24.0);
     style.text_styles.insert(
         egui::TextStyle::Body,
-        FontId::new(13.0, egui::FontFamily::Proportional),
+        FontId::new(13.5, egui::FontFamily::Proportional),
     );
     ctx.set_style(style);
 }
@@ -82,7 +83,7 @@ pub fn tool_button(
 ) -> Option<egui::PointerButton> {
     let response = ui.add_sized(
         Vec2::new(42.0, 34.0),
-        egui::Button::new("").fill(Color32::from_rgb(44, 46, 54)),
+        egui::Button::new("").fill(Color32::from_rgb(43, 46, 58)),
     );
     let left_half = Rect::from_min_max(
         response.rect.min,
@@ -224,6 +225,10 @@ fn icon_asset(icon: UiIcon) -> (&'static str, &'static [u8]) {
             "tool-filled-ellipse",
             include_bytes!("../../../assets/icons/tool-filled-ellipse.svg"),
         ),
+        UiIcon::ToolHand => (
+            "tool-hand",
+            include_bytes!("../../../assets/icons/tool-hand.svg"),
+        ),
         UiIcon::WindowMinimize => (
             "window-minimize",
             include_bytes!("../../../assets/icons/window-minimize.svg"),
@@ -308,14 +313,75 @@ pub fn layer_button(ui: &mut egui::Ui, selected: bool, name: &str, size: Vec2) -
         Vec2::splat(18.0),
     );
     paint_icon(ui, icon_rect, UiIcon::Layer, color);
-    ui.painter().text(
-        Pos2::new(response.rect.left() + 26.0, response.rect.center().y),
-        egui::Align2::LEFT_CENTER,
+    let font_id = FontId::proportional(12.0);
+    let display_name = truncate_text_to_width(
+        ui,
         name,
-        FontId::proportional(12.0),
+        &font_id,
+        color,
+        (response.rect.width() - 31.0).max(0.0),
+    );
+    ui.painter().text(
+        Pos2::new(response.rect.left() + 26.0, response.rect.center().y - 1.0),
+        egui::Align2::LEFT_CENTER,
+        display_name,
+        font_id,
         color,
     );
-    response.on_hover_text(format!("{name} · Arrastra para reordenar"))
+    response.on_hover_text(format!(
+        "{name} · Doble clic para renombrar · arrastra para reordenar"
+    ))
+}
+
+fn truncate_text_to_width(
+    ui: &egui::Ui,
+    text: &str,
+    font_id: &FontId,
+    color: Color32,
+    max_width: f32,
+) -> String {
+    let text_width = |text: &str| {
+        ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font_id.clone(), color)
+                .size()
+                .x
+        })
+    };
+
+    if text_width(text) <= max_width {
+        return text.to_owned();
+    }
+    let ellipsis = "…";
+    if text_width(ellipsis) > max_width {
+        return String::new();
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    let mut low = 0;
+    let mut high = chars.len();
+    while low < high {
+        let middle = (low + high + 1) / 2;
+        let mut candidate: String = chars[..middle].iter().collect();
+        candidate.push_str(ellipsis);
+        if text_width(&candidate) <= max_width {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+
+    loop {
+        let mut truncated: String = chars[..low].iter().collect();
+        truncated.push_str(ellipsis);
+        if text_width(&truncated) <= max_width {
+            return truncated;
+        }
+        if low == 0 {
+            return String::new();
+        }
+        low -= 1;
+    }
 }
 
 fn tool_icon(label: &str) -> Option<UiIcon> {
@@ -330,6 +396,7 @@ fn tool_icon(label: &str) -> Option<UiIcon> {
         "Rectángulo relleno" => Some(UiIcon::ToolFilledRectangle),
         "Elipse" => Some(UiIcon::ToolEllipse),
         "Círculo relleno" => Some(UiIcon::ToolFilledEllipse),
+        "Mano" => Some(UiIcon::ToolHand),
         _ => None,
     }
 }
