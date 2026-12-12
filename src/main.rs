@@ -1,7 +1,9 @@
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2};
+use eframe::egui::{
+    self, Color32, ColorImage, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2,
+};
 use pixelpro_core::{
     brush_shape_contains_pixel, for_each_line_point, BrushShape, History, LayerEffect, PixelBuffer,
-    PixelData, PixelFilter, PixelProject, PlaybackSpeedMode, Region, Rgba, Transform,
+    PixelData, PixelProject, PlaybackSpeedMode, Region, Rgba, Transform,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -13,8 +15,10 @@ mod browser_files;
 mod canvas;
 mod canvas_support;
 mod file_ops;
+mod selection;
 #[cfg(target_arch = "wasm32")]
 use browser_files::{BrowserFile, BrowserFileAction};
+use selection::{SelectionMask, SelectionMode, SelectionOperation};
 
 const MAX_CANVAS_ZOOM: f32 = 256.0;
 const MIN_CANVAS_ZOOM: f32 = 0.1;
@@ -918,8 +922,16 @@ fn editor_shortcuts_enabled(wants_keyboard_input: bool) -> bool {
     !wants_keyboard_input
 }
 
+fn paste_shortcut_pressed(input: &egui::InputState) -> bool {
+    input.modifiers.command && input.key_pressed(egui::Key::V)
+}
+
 fn should_continue_stroke(tool: Option<Tool>, button_down: bool, response_dragged: bool) -> bool {
     button_down && (tool.is_some_and(is_brush_tool) || response_dragged)
+}
+
+fn stroke_release_detected(button_down: bool, button_released: bool, drag_stopped: bool) -> bool {
+    button_released || drag_stopped || !button_down
 }
 
 fn brush_preview_outline_color(brush_size: usize, hovered_color: Option<Rgba>) -> Color32 {
@@ -1219,6 +1231,302 @@ struct MiddleClick {
     moved: bool,
 }
 
+struct PastePreview {
+    buffer: Arc<PixelBuffer>,
+    texture: TextureHandle,
+    texture_size: [usize; 2],
+    rendered_width: usize,
+    rendered_height: usize,
+    rendered_rotation: f32,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    rotation: f32,
+    dragging: Option<PasteDrag>,
+}
+
+#[derive(Clone, Copy)]
+enum PasteDrag {
+    Move {
+        offset: Vec2,
+    },
+    Resize {
+        start: Pos2,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        rotation: f32,
+        corner: PasteCorner,
+    },
+    Rotate {
+        last_angle: f32,
+        center: Vec2,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum PasteCorner {
+    TopLeft,
+    TopRight,
+    BottomRight,
+    BottomLeft,
+}
+
+impl PasteCorner {
+    fn directions(self) -> (f32, f32) {
+        match self {
+            Self::TopLeft => (-1.0, -1.0),
+            Self::TopRight => (1.0, -1.0),
+            Self::BottomRight => (1.0, 1.0),
+            Self::BottomLeft => (-1.0, 1.0),
+        }
+    }
+}
+
+fn rotate_paste_vector(vector: Vec2, rotation: f32) -> Vec2 {
+    let (sine, cosine) = rotation.sin_cos();
+    Vec2::new(
+        vector.x * cosine - vector.y * sine,
+        vector.x * sine + vector.y * cosine,
+    )
+}
+
+fn normalized_rotation_components(rotation: f32) -> (f64, f64) {
+    let mut cosine = rotation.cos() as f64;
+    let mut sine = rotation.sin() as f64;
+    if cosine.abs() < 1e-6 {
+        cosine = 0.0;
+    } else if (cosine.abs() - 1.0).abs() < 1e-6 {
+        cosine = cosine.signum();
+    }
+    if sine.abs() < 1e-6 {
+        sine = 0.0;
+    } else if (sine.abs() - 1.0).abs() < 1e-6 {
+        sine = sine.signum();
+    }
+    (cosine, sine)
+}
+
+fn rotated_pixel_dimensions(width: usize, height: usize, rotation: f32) -> Option<(usize, usize)> {
+    if width == 0 || height == 0 || !rotation.is_finite() {
+        return None;
+    }
+    let (cosine, sine) = normalized_rotation_components(rotation);
+    Some((
+        (width as f64 * cosine.abs() + height as f64 * sine.abs()).ceil() as usize,
+        (width as f64 * sine.abs() + height as f64 * cosine.abs()).ceil() as usize,
+    ))
+}
+
+fn snap_paste_position(position: f32) -> f32 {
+    position.round()
+}
+
+fn paste_rotation_delta(start_angle: f32, current_angle: f32) -> f32 {
+    (current_angle - start_angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI
+}
+
+fn snapped_paste_transform(x: f32, y: f32, width: f32, height: f32, rotation: f32) -> (f32, f32) {
+    let center = Vec2::new(x + width * 0.5, y + height * 0.5);
+    let output_size = rotated_pixel_dimensions(width as usize, height as usize, rotation)
+        .unwrap_or((width as usize, height as usize));
+    let output_width = output_size.0 as f32;
+    let output_height = output_size.1 as f32;
+    let snapped_center = Vec2::new(
+        snap_paste_position(center.x - output_width * 0.5) + output_width * 0.5,
+        snap_paste_position(center.y - output_height * 0.5) + output_height * 0.5,
+    );
+    (
+        snapped_center.x - width * 0.5,
+        snapped_center.y - height * 0.5,
+    )
+}
+
+fn resize_paste_preview(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    rotation: f32,
+    corner: PasteCorner,
+    delta: Vec2,
+    uniform: bool,
+    max_width: f32,
+    max_height: f32,
+) -> (f32, f32, f32, f32) {
+    let (direction_x, direction_y) = corner.directions();
+    let width = width.max(1.0);
+    let height = height.max(1.0);
+    let (new_width, new_height) = if uniform {
+        let scale_delta = (direction_x * delta.x * width + direction_y * delta.y * height)
+            / (width * width + height * height);
+        let min_scale = (1.0 / width).max(1.0 / height);
+        let max_scale = (max_width.max(1.0) / width).min(max_height.max(1.0) / height);
+        let scale = (1.0 + scale_delta).clamp(min_scale, max_scale.max(min_scale));
+        (
+            (width * scale).round().clamp(1.0, max_width.max(1.0)),
+            (height * scale).round().clamp(1.0, max_height.max(1.0)),
+        )
+    } else {
+        (
+            (width + direction_x * delta.x)
+                .round()
+                .clamp(1.0, max_width.max(1.0)),
+            (height + direction_y * delta.y)
+                .round()
+                .clamp(1.0, max_height.max(1.0)),
+        )
+    };
+
+    let center = Vec2::new(x + width * 0.5, y + height * 0.5);
+    let opposite_corner = Vec2::new(-direction_x, -direction_y);
+    let anchor = center
+        + rotate_paste_vector(
+            Vec2::new(
+                opposite_corner.x * width * 0.5,
+                opposite_corner.y * height * 0.5,
+            ),
+            rotation,
+        );
+    let new_center = anchor
+        - rotate_paste_vector(
+            Vec2::new(
+                opposite_corner.x * new_width * 0.5,
+                opposite_corner.y * new_height * 0.5,
+            ),
+            rotation,
+        );
+    (
+        new_center.x - new_width * 0.5,
+        new_center.y - new_height * 0.5,
+        new_width,
+        new_height,
+    )
+}
+
+fn trim_transparent_buffer(buffer: PixelBuffer) -> Option<(PixelBuffer, usize, usize)> {
+    let mut left = buffer.width;
+    let mut top = buffer.height;
+    let mut right = 0;
+    let mut bottom = 0;
+    for (index, pixel) in buffer.pixels.iter().enumerate() {
+        if pixel.0[3] == 0 {
+            continue;
+        }
+        let x = index % buffer.width;
+        let y = index / buffer.width;
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + 1);
+        bottom = bottom.max(y + 1);
+    }
+    if right <= left || bottom <= top {
+        return None;
+    }
+
+    let width = right - left;
+    let height = bottom - top;
+    let mut pixels = Vec::with_capacity(width.checked_mul(height)?);
+    for y in top..bottom {
+        let start = y * buffer.width + left;
+        pixels.extend_from_slice(&buffer.pixels[start..start + width]);
+    }
+    Some((
+        PixelBuffer {
+            width,
+            height,
+            pixels,
+        },
+        left,
+        top,
+    ))
+}
+
+fn resize_pixel_buffer(buffer: &PixelBuffer, width: usize, height: usize) -> Option<PixelBuffer> {
+    let pixel_count = width.checked_mul(height)?;
+    if width == 0 || height == 0 || buffer.width == 0 || buffer.height == 0 {
+        return None;
+    }
+    let mut pixels = vec![Rgba::TRANSPARENT; pixel_count];
+    for y in 0..height {
+        for x in 0..width {
+            let source_x = (((x as f64 + 0.5) * buffer.width as f64 / width as f64).floor()
+                as usize)
+                .min(buffer.width - 1);
+            let source_y = (((y as f64 + 0.5) * buffer.height as f64 / height as f64).floor()
+                as usize)
+                .min(buffer.height - 1);
+            pixels[y * width + x] = buffer.pixels[source_y * buffer.width + source_x];
+        }
+    }
+    Some(PixelBuffer {
+        width,
+        height,
+        pixels,
+    })
+}
+
+fn transform_paste_buffer(
+    buffer: &PixelBuffer,
+    width: usize,
+    height: usize,
+    rotation: f32,
+) -> Option<PixelBuffer> {
+    rotate_pixel_buffer(resize_pixel_buffer(buffer, width, height)?, rotation)
+}
+
+fn pixel_buffer_color_image(buffer: &PixelBuffer) -> ColorImage {
+    ColorImage {
+        size: [buffer.width, buffer.height],
+        pixels: buffer
+            .pixels
+            .iter()
+            .map(|pixel| {
+                Color32::from_rgba_unmultiplied(pixel.0[0], pixel.0[1], pixel.0[2], pixel.0[3])
+            })
+            .collect(),
+    }
+}
+
+fn rotate_pixel_buffer(buffer: PixelBuffer, rotation: f32) -> Option<PixelBuffer> {
+    if !rotation.is_finite() || buffer.width == 0 || buffer.height == 0 {
+        return None;
+    }
+    let (cosine, sine) = normalized_rotation_components(rotation);
+    let (rotated_width, rotated_height) =
+        rotated_pixel_dimensions(buffer.width, buffer.height, rotation)?;
+    let pixel_count = rotated_width.checked_mul(rotated_height)?;
+    let mut pixels = vec![Rgba::TRANSPARENT; pixel_count];
+    let source_center_x = buffer.width as f64 * 0.5;
+    let source_center_y = buffer.height as f64 * 0.5;
+    let target_center_x = rotated_width as f64 * 0.5;
+    let target_center_y = rotated_height as f64 * 0.5;
+    for y in 0..rotated_height {
+        for x in 0..rotated_width {
+            let target_x = x as f64 + 0.5 - target_center_x;
+            let target_y = y as f64 + 0.5 - target_center_y;
+            let source_x = (cosine * target_x + sine * target_y + source_center_x).floor();
+            let source_y = (-sine * target_x + cosine * target_y + source_center_y).floor();
+            if source_x >= 0.0
+                && source_y >= 0.0
+                && source_x < buffer.width as f64
+                && source_y < buffer.height as f64
+            {
+                pixels[y * rotated_width + x] =
+                    buffer.pixels[source_y as usize * buffer.width + source_x as usize];
+            }
+        }
+    }
+    Some(PixelBuffer {
+        width: rotated_width,
+        height: rotated_height,
+        pixels,
+    })
+}
+
 struct DrawingDocument {
     project: PixelProject,
     history: History,
@@ -1342,8 +1650,14 @@ struct PixelEditorApp {
     last_pixel: Option<(isize, isize)>,
     last_brush_pixel: Option<(isize, isize)>,
     stroke_start: Option<(isize, isize)>,
-    selection: Option<Region>,
-    clipboard: Option<PixelBuffer>,
+    selection: Option<SelectionMask>,
+    selection_before_drag: Option<SelectionMask>,
+    selection_mode: SelectionMode,
+    selection_operation: SelectionOperation,
+    selection_path: Vec<(isize, isize)>,
+    clipboard: Option<Arc<PixelBuffer>>,
+    clipboard_origin: Option<(usize, usize)>,
+    paste_preview: Option<PastePreview>,
     import_path: String,
     effect_choice: usize,
     record_opacity: bool,
@@ -1426,7 +1740,13 @@ impl Default for PixelEditorApp {
             last_brush_pixel: None,
             stroke_start: None,
             selection: None,
+            selection_before_drag: None,
+            selection_mode: SelectionMode::default(),
+            selection_operation: SelectionOperation::default(),
+            selection_path: Vec::new(),
             clipboard: None,
+            clipboard_origin: None,
+            paste_preview: None,
             import_path: String::new(),
             effect_choice: 0,
             record_opacity: false,
@@ -1499,7 +1819,9 @@ impl PixelEditorApp {
         self.canvas_texture_dirty_region = None;
         self.onion_texture = None;
         self.selection = None;
-        self.clipboard = None;
+        self.selection_before_drag = None;
+        self.selection_path.clear();
+        self.paste_preview = None;
         self.active_tile = 0;
         self.last_pixel = None;
         self.last_brush_pixel = None;
@@ -1574,7 +1896,13 @@ impl PixelEditorApp {
             .unwrap_or(1)
     }
 
-    fn tool_settings_ui(ui: &mut egui::Ui, tool: Tool, settings: &mut ToolSettings) {
+    fn tool_settings_ui(
+        ui: &mut egui::Ui,
+        tool: Tool,
+        settings: &mut ToolSettings,
+        selection_mode: &mut SelectionMode,
+        selection_operation: &mut SelectionOperation,
+    ) {
         match tool {
             Tool::Pencil | Tool::Eraser | Tool::Line => {
                 ui.horizontal(|ui| {
@@ -1633,9 +1961,62 @@ impl PixelEditorApp {
             | Tool::Picker
             | Tool::FilledRectangle
             | Tool::FilledEllipse
-            | Tool::Select
             | Tool::Hand => {
                 ui.label(egui::RichText::new("Sin propiedades configurables").weak());
+            }
+            Tool::Select => {
+                ui.horizontal(|ui| {
+                    ui.label("Forma");
+                    egui::ComboBox::from_id_salt("selection-shape-selector")
+                        .selected_text(match selection_mode {
+                            SelectionMode::Rectangle => "Rectangular",
+                            SelectionMode::Ellipse => "Elíptica",
+                            SelectionMode::Circle => "Circular",
+                            SelectionMode::Freehand => "Lazo libre",
+                        })
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                selection_mode,
+                                SelectionMode::Rectangle,
+                                "Rectangular",
+                            );
+                            ui.selectable_value(selection_mode, SelectionMode::Ellipse, "Elíptica");
+                            ui.selectable_value(selection_mode, SelectionMode::Circle, "Circular");
+                            ui.selectable_value(
+                                selection_mode,
+                                SelectionMode::Freehand,
+                                "Lazo libre",
+                            );
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Operación");
+                    egui::ComboBox::from_id_salt("selection-operation-selector")
+                        .selected_text(match selection_operation {
+                            SelectionOperation::Replace => "Reemplazar",
+                            SelectionOperation::Add => "Añadir",
+                            SelectionOperation::Subtract => "Restar",
+                        })
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                selection_operation,
+                                SelectionOperation::Replace,
+                                "Reemplazar",
+                            );
+                            ui.selectable_value(
+                                selection_operation,
+                                SelectionOperation::Add,
+                                "Añadir",
+                            );
+                            ui.selectable_value(
+                                selection_operation,
+                                SelectionOperation::Subtract,
+                                "Restar",
+                            );
+                        });
+                });
             }
         }
     }
@@ -1853,6 +2234,9 @@ impl PixelEditorApp {
                 self.canvas_height = height;
                 self.canvas_texture = None;
                 self.selection = None;
+                self.selection_before_drag = None;
+                self.selection_path.clear();
+                self.paste_preview = None;
                 self.fit_canvas_requested = true;
                 self.mark_changed();
                 self.status = format!("Lienzo redimensionado a {width} × {height} px");
@@ -2049,16 +2433,281 @@ impl PixelEditorApp {
 
     fn active_region(&self) -> Region {
         self.selection
-            .filter(|region| region.width > 0 && region.height > 0)
+            .as_ref()
+            .and_then(SelectionMask::bounds)
             .unwrap_or(Region::new(0, 0, self.project.width, self.project.height))
     }
 
-    fn apply_filter(&mut self, filter: PixelFilter, label: &str) {
-        let region = self.selection;
+    fn pixel_is_selected(&self, x: usize, y: usize) -> bool {
+        self.selection
+            .as_ref()
+            .is_none_or(|selection| selection.contains(x, y))
+    }
+
+    fn selection_is_empty(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|selection| selection.bounds().is_none())
+    }
+
+    fn selection_mask_bits(&self) -> Option<&[u64]> {
+        self.selection.as_ref().map(SelectionMask::bits)
+    }
+
+    fn set_selection_from_drag(&mut self, from: (isize, isize), to: (isize, isize)) {
+        let candidate = SelectionMask::from_drag(
+            self.project.width,
+            self.project.height,
+            from,
+            to,
+            self.selection_mode,
+            &self.selection_path,
+        );
+        self.selection = match candidate {
+            Some(candidate) => SelectionMask::combine(
+                self.selection_before_drag.as_ref(),
+                candidate,
+                self.selection_operation,
+            ),
+            None if self.selection_operation != SelectionOperation::Replace => {
+                self.selection_before_drag.clone()
+            }
+            None => None,
+        };
+        if self.selection_is_empty() {
+            self.status = "Selección vacía: no se modificarán píxeles".to_owned();
+        }
+    }
+
+    fn deselect(&mut self) {
+        self.selection = None;
+        self.selection_before_drag = None;
+        self.selection_path.clear();
+        self.status = "Selección eliminada".to_owned();
+    }
+
+    fn invert_selection(&mut self) {
+        let mut selection = self
+            .selection
+            .clone()
+            .unwrap_or_else(|| SelectionMask::full(self.project.width, self.project.height));
+        selection.invert();
+        self.selection = Some(selection);
+        self.status = "Selección invertida".to_owned();
+    }
+
+    fn resize_selection(&mut self, grow: bool) {
+        let Some(mut selection) = self.selection.clone() else {
+            return;
+        };
+        selection.grow_or_shrink(grow);
+        self.selection = Some(selection);
+        self.status = if grow {
+            "Selección ampliada".to_owned()
+        } else {
+            "Selección reducida".to_owned()
+        };
+    }
+
+    fn copy_selection(&mut self, cut: bool) {
+        if self.selection_is_empty() {
+            self.status = "Selección vacía: no hay píxeles que copiar".to_owned();
+            return;
+        }
+        let region = self.active_region();
+        let Some(mut buffer) = self.project.copy_region(region) else {
+            return;
+        };
+        if let Some(selection) = &self.selection {
+            for y in 0..region.height {
+                for x in 0..region.width {
+                    if !selection.contains(region.x + x, region.y + y) {
+                        buffer.pixels[y * region.width + x] = Rgba::TRANSPARENT;
+                    }
+                }
+            }
+        }
+        let Some((buffer, trim_x, trim_y)) = trim_transparent_buffer(buffer) else {
+            self.clipboard = None;
+            self.clipboard_origin = None;
+            self.status = "No hay píxeles visibles para copiar".to_owned();
+            return;
+        };
+        self.clipboard_origin = Some((region.x + trim_x, region.y + trim_y));
+        self.clipboard = Some(Arc::new(buffer));
+        if cut {
+            let selection_mask = self.selection_mask_bits().map(|mask| mask.to_vec());
+            self.project.begin_edit(&mut self.history);
+            if self
+                .project
+                .clear_region_with_mask(region, selection_mask.as_deref())
+            {
+                self.mark_changed();
+            }
+            self.status = "Selección cortada".to_owned();
+        } else {
+            self.status = "Selección copiada".to_owned();
+        }
+        self.selection = None;
+        self.selection_before_drag = None;
+        self.selection_path.clear();
+    }
+
+    fn delete_selection(&mut self) {
+        let region = self.active_region();
+        let has_pixels = (region.y..region.y + region.height).any(|y| {
+            (region.x..region.x + region.width).any(|x| {
+                self.pixel_is_selected(x, y) && self.project.pixel(x, y) != Rgba::TRANSPARENT
+            })
+        });
+        if !has_pixels {
+            return;
+        }
         self.project.begin_edit(&mut self.history);
-        if self.project.apply_filter(filter, region) {
+        let selection_mask = self.selection_mask_bits().map(|mask| mask.to_vec());
+        if self
+            .project
+            .clear_region_with_mask(region, selection_mask.as_deref())
+        {
             self.mark_changed();
-            self.status = format!("Filtro aplicado: {label}");
+            self.status = "Selección borrada".to_owned();
+        }
+    }
+
+    fn start_paste_preview(&mut self, ctx: &egui::Context) {
+        let Some(buffer) = self.clipboard.clone() else {
+            return;
+        };
+        let preferred = self
+            .clipboard_origin
+            .or_else(|| {
+                self.selection
+                    .as_ref()
+                    .and_then(SelectionMask::bounds)
+                    .map(|region| (region.x, region.y))
+            })
+            .unwrap_or((
+                self.project.width.saturating_sub(buffer.width) / 2,
+                self.project.height.saturating_sub(buffer.height) / 2,
+            ));
+        let image = pixel_buffer_color_image(&buffer);
+        let texture = ctx.load_texture("paste-preview", image, TextureOptions::NEAREST);
+        self.paste_preview = Some(PastePreview {
+            texture,
+            texture_size: [buffer.width, buffer.height],
+            rendered_width: buffer.width,
+            rendered_height: buffer.height,
+            rendered_rotation: 0.0,
+            width: buffer.width as f32,
+            height: buffer.height as f32,
+            buffer,
+            x: preferred.0 as f32,
+            y: preferred.1 as f32,
+            rotation: 0.0,
+            dragging: None,
+        });
+        self.status =
+            "Previsualización de pegado: arrastra, redimensiona y confirma con Intro".to_owned();
+    }
+
+    fn refresh_paste_preview_texture(&mut self, ctx: &egui::Context) {
+        let Some(preview) = self.paste_preview.as_mut() else {
+            return;
+        };
+        let width = preview.width.round().max(1.0) as usize;
+        let height = preview.height.round().max(1.0) as usize;
+        if preview.rendered_width == width
+            && preview.rendered_height == height
+            && preview.rendered_rotation.to_bits() == preview.rotation.to_bits()
+        {
+            return;
+        }
+        let Some(transformed) =
+            transform_paste_buffer(&preview.buffer, width, height, preview.rotation)
+        else {
+            return;
+        };
+        preview.texture_size = [transformed.width, transformed.height];
+        preview.texture.set(
+            pixel_buffer_color_image(&transformed),
+            TextureOptions::NEAREST,
+        );
+        preview.rendered_width = width;
+        preview.rendered_height = height;
+        preview.rendered_rotation = preview.rotation;
+        ctx.request_repaint();
+    }
+
+    fn commit_paste_preview(&mut self) {
+        let Some(preview) = self.paste_preview.take() else {
+            return;
+        };
+        let width = preview.width.round().max(1.0) as usize;
+        let height = preview.height.round().max(1.0) as usize;
+        let Some(buffer) = transform_paste_buffer(&preview.buffer, width, height, preview.rotation)
+        else {
+            self.status = "No se pudo transformar la previsualización".to_owned();
+            return;
+        };
+        let center_x = preview.x + preview.width * 0.5;
+        let center_y = preview.y + preview.height * 0.5;
+        let origin_x = (center_x - buffer.width as f32 * 0.5).round() as i128;
+        let origin_y = (center_y - buffer.height as f32 * 0.5).round() as i128;
+        let selection_active = self.selection.is_some();
+        let pixels: Vec<_> = buffer
+            .pixels
+            .iter()
+            .enumerate()
+            .filter_map(|(index, color)| {
+                if color.0[3] == 0 {
+                    return None;
+                }
+                let target_x = origin_x + (index % buffer.width) as i128;
+                let target_y = origin_y + (index / buffer.width) as i128;
+                if target_x >= 0
+                    && target_y >= 0
+                    && target_x < self.project.width as i128
+                    && target_y < self.project.height as i128
+                    && self.pixel_is_selected(target_x as usize, target_y as usize)
+                {
+                    Some((target_x as usize, target_y as usize, *color))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if pixels.is_empty() {
+            self.status = if selection_active {
+                "El pegado no toca la selección activa".to_owned()
+            } else {
+                "El pegado queda fuera del lienzo".to_owned()
+            };
+            return;
+        }
+        self.project.begin_edit(&mut self.history);
+        let mut changed = false;
+        for (x, y, color) in pixels {
+            changed |= self.project.set_pixel(x, y, color);
+        }
+        if changed {
+            self.mark_changed();
+            self.status = "Imagen pegada".to_owned();
+        }
+    }
+
+    fn apply_destructive_effect(&mut self, effect: LayerEffect, label: &str) {
+        if self.selection_is_empty() {
+            return;
+        }
+        let region = self.selection.as_ref().and_then(SelectionMask::bounds);
+        let selection_mask = self.selection_mask_bits().map(|mask| mask.to_vec());
+        self.project.begin_edit(&mut self.history);
+        if self
+            .project
+            .apply_destructive_effect(&effect, region, selection_mask.as_deref())
+        {
+            self.mark_changed();
+            self.status = format!("Efecto destructivo aplicado: {label}");
         }
     }
 }
@@ -2099,6 +2748,7 @@ impl eframe::App for PixelEditorApp {
         ctx.set_zoom_factor(settings.applied_ui_scale);
 
         let shortcuts_enabled = editor_shortcuts_enabled(ctx.wants_keyboard_input());
+        let mut paste_requested = false;
         ctx.input(|input| {
             if input.modifiers.command && input.key_pressed(egui::Key::S) {
                 self.save_project(ctx);
@@ -2121,42 +2771,35 @@ impl eframe::App for PixelEditorApp {
                 self.status = "Rehacer".to_owned();
             }
             if input.modifiers.command && input.key_pressed(egui::Key::C) {
-                self.clipboard = self.project.copy_region(self.active_region());
-                self.status = "Selección copiada".to_owned();
+                self.copy_selection(false);
             }
             if input.modifiers.command && input.key_pressed(egui::Key::X) {
-                let region = self.active_region();
-                self.clipboard = self.project.copy_region(region);
-                if self.clipboard.is_some() {
-                    self.project.begin_edit(&mut self.history);
-                    self.project.cut_region(region);
-                    self.mark_changed();
-                    self.status = "Selección cortada".to_owned();
-                }
+                self.copy_selection(true);
             }
-            if input.modifiers.command && input.key_pressed(egui::Key::V) {
-                if let Some(clipboard) = self.clipboard.clone() {
-                    let (x, y) = self
-                        .selection
-                        .map(|selection| (selection.x, selection.y))
-                        .unwrap_or((0, 0));
-                    self.project.begin_edit(&mut self.history);
-                    if self.project.paste_pixels(x, y, &clipboard) {
-                        self.mark_changed();
-                        self.status = "Imagen pegada".to_owned();
-                    }
-                }
+            if paste_shortcut_pressed(input) {
+                paste_requested = true;
             }
             if input.modifiers.command && input.key_pressed(egui::Key::A) {
-                self.selection = Some(Region::new(0, 0, self.project.width, self.project.height));
+                self.selection = Some(SelectionMask::full(self.project.width, self.project.height));
+            }
+            if input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::I) {
+                self.invert_selection();
+            }
+            if input.modifiers.command && input.key_pressed(egui::Key::D) {
+                self.deselect();
+            }
+            if input.key_pressed(egui::Key::Enter) && self.paste_preview.is_some() {
+                self.commit_paste_preview();
+            }
+            if input.key_pressed(egui::Key::Escape) {
+                if self.paste_preview.take().is_some() {
+                    self.status = "Pegado cancelado".to_owned();
+                } else {
+                    self.deselect();
+                }
             }
             if input.key_pressed(egui::Key::Delete) || input.key_pressed(egui::Key::Backspace) {
-                let region = self.active_region();
-                self.project.begin_edit(&mut self.history);
-                if self.project.cut_region(region).is_some() {
-                    self.mark_changed();
-                    self.status = "Selección borrada".to_owned();
-                }
+                self.delete_selection();
             }
             if input.key_pressed(egui::Key::Space) {
                 self.playing = !self.playing;
@@ -2167,31 +2810,34 @@ impl eframe::App for PixelEditorApp {
                     self.stop_audio();
                 }
             }
-            if input.key_pressed(egui::Key::B) {
+            if !input.modifiers.command && input.key_pressed(egui::Key::B) {
                 self.left_tool = Tool::Pencil;
             }
-            if input.key_pressed(egui::Key::E) {
+            if !input.modifiers.command && input.key_pressed(egui::Key::E) {
                 self.left_tool = Tool::Eraser;
             }
-            if input.key_pressed(egui::Key::G) {
+            if !input.modifiers.command && input.key_pressed(egui::Key::G) {
                 self.left_tool = Tool::Fill;
             }
-            if input.key_pressed(egui::Key::I) {
+            if !input.modifiers.command && input.key_pressed(egui::Key::I) {
                 self.left_tool = Tool::Picker;
             }
-            if input.key_pressed(egui::Key::L) {
+            if !input.modifiers.command && input.key_pressed(egui::Key::L) {
                 self.left_tool = Tool::Line;
             }
-            if input.key_pressed(egui::Key::R) {
+            if !input.modifiers.command && input.key_pressed(egui::Key::R) {
                 self.left_tool = Tool::Rectangle;
             }
-            if input.key_pressed(egui::Key::M) {
+            if !input.modifiers.command && input.key_pressed(egui::Key::M) {
                 self.left_tool = Tool::Select;
             }
             if input.key_pressed(egui::Key::H) {
                 self.left_tool = Tool::Hand;
             }
         });
+        if paste_requested {
+            self.start_paste_preview(ctx);
+        }
 
         let toolbar_settings = Arc::clone(&self.settings);
         egui::TopBottomPanel::top("toolbar")
@@ -2284,29 +2930,80 @@ impl eframe::App for PixelEditorApp {
                             (Transform::RotateClockwise, "Rotar 90°"),
                         ] {
                             if ui.button(label).clicked() {
-                                let region = self.active_region();
-                                self.project.begin_edit(&mut self.history);
-                                if self.project.transform_region(region, transform) {
-                                    self.mark_changed();
+                                if self.selection_is_empty() {
+                                    self.status =
+                                        "Selección vacía: no hay píxeles que transformar".to_owned();
+                                } else {
+                                    let region = self.active_region();
+                                    let selection_mask =
+                                        self.selection_mask_bits().map(|mask| mask.to_vec());
+                                    self.project.begin_edit(&mut self.history);
+                                    if self.project.transform_region_with_mask(
+                                        region,
+                                        transform,
+                                        selection_mask.as_deref(),
+                                    ) {
+                                        self.mark_changed();
+                                    }
                                 }
                             }
                         }
                         ui.separator();
-                        if ui.button("Invertir colores").clicked() {
-                            self.apply_filter(PixelFilter::Invert, "invertir");
-                        }
-                        if ui.button("Escala de grises").clicked() {
-                            self.apply_filter(PixelFilter::Grayscale, "escala de grises");
-                        }
-                        if ui.button("Sepia").clicked() {
-                            self.apply_filter(PixelFilter::Sepia, "sepia");
-                        }
+                        ui.menu_button("Efectos destructivos", |ui| {
+                            for (effect, label) in [
+                                (LayerEffect::Invert, "Invertir colores"),
+                                (LayerEffect::Grayscale, "Escala de grises"),
+                                (LayerEffect::Sepia, "Sepia"),
+                                (LayerEffect::Brightness(32), "Aumentar brillo"),
+                                (LayerEffect::Brightness(-32), "Disminuir brillo"),
+                                (LayerEffect::Contrast(24), "Aumentar contraste"),
+                                (LayerEffect::Contrast(-24), "Disminuir contraste"),
+                                (LayerEffect::Posterize(4), "Posterizar (4 niveles)"),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    self.apply_destructive_effect(effect, label);
+                                }
+                            }
+                            ui.label("Se aplica a la capa actual y respeta la selección.");
+                        });
                         ui.separator();
                         if ui.button("Ajustes…").clicked() {
                             toolbar_settings
                                 .lock()
                                 .expect("estado de ajustes bloqueado")
                                 .show_settings = true;
+                        }
+                    });
+                    ui.menu_button("Selección", |ui| {
+                        if ui.button("Seleccionar todo     Ctrl+A").clicked() {
+                            self.selection = Some(SelectionMask::full(
+                                self.project.width,
+                                self.project.height,
+                            ));
+                        }
+                        if ui.button("Invertir selección     Ctrl+Shift+I").clicked() {
+                            self.invert_selection();
+                        }
+                        if ui.button("Deseleccionar     Ctrl+D").clicked() {
+                            self.deselect();
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("− Reducir").clicked() {
+                                self.resize_selection(false);
+                            }
+                            if ui.button("+ Ampliar").clicked() {
+                                self.resize_selection(true);
+                            }
+                        });
+                        ui.separator();
+                        if ui.button("Copiar     Ctrl+C").clicked() {
+                            self.copy_selection(false);
+                        }
+                        if ui.button("Cortar     Ctrl+X").clicked() {
+                            self.copy_selection(true);
+                        }
+                        if ui.button("Pegar…     Ctrl+V").clicked() {
+                            self.start_paste_preview(ctx);
                         }
                     });
                     ui.menu_button("Ver", |ui| {
@@ -2826,7 +3523,13 @@ impl eframe::App for PixelEditorApp {
                                     ui.label(egui::RichText::new(button_label).strong());
                                     ui.label(egui::RichText::new(tool.label()).weak());
                                 });
-                                Self::tool_settings_ui(ui, tool, &mut tool_settings);
+                                Self::tool_settings_ui(
+                                    ui,
+                                    tool,
+                                    &mut tool_settings,
+                                    &mut self.selection_mode,
+                                    &mut self.selection_operation,
+                                );
                             });
                             self.tool_settings[tool.index()] = tool_settings;
                         }
@@ -3040,12 +3743,29 @@ impl eframe::App for PixelEditorApp {
                                             .hint_text("Nombre"),
                                     );
                                     if ui.small_button("Crear").clicked() {
-                                        if let Some(selection) = self.selection {
+                                        if let Some(selection) = self.selection.clone() {
+                                            let Some(region) = selection.bounds() else {
+                                                return;
+                                            };
                                             self.project.begin_edit(&mut self.history);
                                             if self.project.add_tile_from_region(
-                                                selection,
+                                                region,
                                                 self.tile_name.clone(),
                                             ) {
+                                                if let Some(tile) = self.project.tiles.last_mut() {
+                                                    for y in 0..region.height {
+                                                        for x in 0..region.width {
+                                                            if !selection.contains(
+                                                                region.x + x,
+                                                                region.y + y,
+                                                            ) {
+                                                                tile.image.pixels
+                                                                    [y * region.width + x] =
+                                                                    Rgba::TRANSPARENT;
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 self.active_tile = self.project.tiles.len() - 1;
                                                 self.mark_changed();
                                                 self.status =

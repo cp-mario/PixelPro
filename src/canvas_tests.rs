@@ -1,6 +1,101 @@
 use super::*;
 
 #[test]
+fn freehand_selection_is_applied_when_pointer_is_released() {
+    let mut app = PixelEditorApp::default();
+    app.left_tool = Tool::Select;
+    app.selection_mode = SelectionMode::Freehand;
+    app.zoom = 4.0;
+    app.fit_canvas_requested = false;
+
+    let context = egui::Context::default();
+    let screen_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let points = [
+        Pos2::new(400.0, 300.0),
+        Pos2::new(440.0, 300.0),
+        Pos2::new(440.0, 340.0),
+        Pos2::new(400.0, 340.0),
+    ];
+    let run_frame = |app: &mut PixelEditorApp, events| {
+        let _ = context.run(
+            egui::RawInput {
+                screen_rect: Some(screen_rect),
+                events,
+                ..Default::default()
+            },
+            |context| {
+                egui::CentralPanel::default().show(context, |ui| app.canvas_ui(ui, context));
+            },
+        );
+    };
+
+    run_frame(&mut app, vec![egui::Event::PointerMoved(points[0])]);
+    run_frame(
+        &mut app,
+        vec![egui::Event::PointerButton {
+            pos: points[0],
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+    assert_eq!(app.stroke_button, Some(egui::PointerButton::Primary));
+    assert_eq!(app.stroke_tool, Some(Tool::Select));
+    for point in points.iter().copied().skip(1) {
+        run_frame(&mut app, vec![egui::Event::PointerMoved(point)]);
+    }
+    assert!(app.selection_path.len() >= 4);
+    run_frame(
+        &mut app,
+        vec![egui::Event::PointerButton {
+            pos: points[0],
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+    );
+
+    let selection = app
+        .selection
+        .as_ref()
+        .expect("el lazo debe aplicarse al soltar");
+    assert!(selection.contains(37, 37));
+    assert!(!selection.contains(47, 37));
+    assert!(app.selection_path.is_empty());
+    assert!(app.stroke_button.is_none());
+}
+
+#[test]
+fn stroke_finishes_when_button_state_drops_without_release_event() {
+    assert!(stroke_release_detected(false, false, false));
+    assert!(!stroke_release_detected(true, false, false));
+    assert!(stroke_release_detected(true, true, false));
+    assert!(stroke_release_detected(true, false, true));
+}
+
+#[test]
+fn selection_bounds_preview_is_only_active_while_selecting() {
+    assert!(canvas::selection_drag_active(
+        Some(Tool::Select),
+        Some(egui::PointerButton::Primary),
+        true,
+        false,
+    ));
+    assert!(!canvas::selection_drag_active(
+        Some(Tool::Select),
+        Some(egui::PointerButton::Primary),
+        false,
+        false,
+    ));
+    assert!(!canvas::selection_drag_active(
+        Some(Tool::Pencil),
+        Some(egui::PointerButton::Primary),
+        true,
+        false,
+    ));
+}
+
+#[test]
 fn grid_line_indices_are_limited_to_the_visible_canvas_area() {
     let visible_pixels: Vec<_> =
         canvas::visible_grid_line_indices(-500.0, 100.0, 200.0, 10.0, 100, 1).collect();
@@ -12,6 +107,417 @@ fn grid_line_indices_are_limited_to_the_visible_canvas_area() {
     assert_eq!(visible_pixels, (60..=70).collect::<Vec<_>>());
     assert_eq!(visible_tiles, vec![64]);
     assert!(outside_canvas.is_empty());
+}
+
+#[test]
+fn drawing_and_fill_stay_inside_an_irregular_selection_mask() {
+    let mut app = PixelEditorApp::default();
+    app.selection = Some(
+        SelectionMask::from_drag(
+            app.project.width,
+            app.project.height,
+            (2, 2),
+            (6, 6),
+            SelectionMode::Freehand,
+            &[(2, 2), (6, 2), (4, 6)],
+        )
+        .unwrap(),
+    );
+    app.color = Color32::from_rgb(240, 20, 10);
+    assert!(app.paint_pixel(Tool::Pencil, (3, 3)));
+    assert_eq!(app.project.pixel(3, 3), Rgba::new(240, 20, 10, 255));
+    assert_eq!(app.project.pixel(5, 3), Rgba::TRANSPARENT);
+
+    app.color = Color32::from_rgb(20, 40, 240);
+    assert!(app.paint_pixel(Tool::Fill, (3, 3)));
+    assert_eq!(app.project.pixel(3, 3), Rgba::new(20, 40, 240, 255));
+    assert_eq!(app.project.pixel(5, 3), Rgba::TRANSPARENT);
+}
+
+#[test]
+fn an_empty_selection_blocks_edits_and_inverting_it_selects_the_canvas() {
+    let mut app = PixelEditorApp::default();
+    let full = SelectionMask::full(app.project.width, app.project.height);
+    app.selection = SelectionMask::combine(Some(&full), full.clone(), SelectionOperation::Subtract);
+
+    assert!(app.selection_is_empty());
+    assert!(!app.paint_pixel(Tool::Fill, (0, 0)));
+    assert_eq!(app.project.pixel(0, 0), Rgba::TRANSPARENT);
+
+    app.invert_selection();
+    assert!(app.pixel_is_selected(0, 0));
+}
+
+#[test]
+fn ctrl_v_starts_a_preview_after_reading_the_keyboard_event() {
+    let mut app = PixelEditorApp::default();
+    let pixels = vec![Rgba::new(220, 40, 30, 255)];
+    app.clipboard = Some(Arc::new(PixelBuffer {
+        width: 1,
+        height: 1,
+        pixels,
+    }));
+    let context = egui::Context::default();
+    let modifiers = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    let _ = context.run(
+        egui::RawInput {
+            modifiers,
+            events: vec![egui::Event::Key {
+                key: egui::Key::V,
+                physical_key: Some(egui::Key::V),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            ..Default::default()
+        },
+        |context| {
+            let mut paste_requested = false;
+            context.input(|input| paste_requested = paste_shortcut_pressed(input));
+            if paste_requested {
+                app.start_paste_preview(context);
+            }
+        },
+    );
+
+    let preview = app
+        .paste_preview
+        .as_ref()
+        .expect("Ctrl+V crea la previsualización");
+    assert_eq!((preview.width, preview.height), (1.0, 1.0));
+    assert!(Arc::ptr_eq(
+        &app.clipboard.as_ref().unwrap(),
+        &preview.buffer,
+    ));
+}
+
+#[test]
+fn copied_selection_trims_transparent_pixels_and_tracks_the_trimmed_origin() {
+    let mut app = PixelEditorApp::default();
+    app.selection = Some(SelectionMask::from_region(64, 64, Region::new(2, 3, 6, 5)).unwrap());
+    let red = Rgba::new(240, 20, 10, 255);
+    let blue = Rgba::new(20, 40, 240, 255);
+    app.project.set_pixel(3, 4, red);
+    app.project.set_pixel(6, 6, blue);
+
+    app.copy_selection(false);
+
+    let clipboard = app.clipboard.as_ref().unwrap();
+    assert_eq!((clipboard.width, clipboard.height), (4, 3));
+    assert_eq!(clipboard.pixels[0], red);
+    assert_eq!(clipboard.pixels[11], blue);
+    assert_eq!(app.clipboard_origin, Some((3, 4)));
+}
+
+#[test]
+fn copying_a_selection_clears_the_active_selection() {
+    let mut app = PixelEditorApp::default();
+    app.selection = Some(SelectionMask::from_region(64, 64, Region::new(2, 3, 3, 2)).unwrap());
+    app.project.set_pixel(2, 3, Rgba::new(240, 20, 10, 255));
+
+    app.copy_selection(false);
+
+    assert!(app.selection.is_none());
+    assert_eq!(app.status, "Selección copiada");
+}
+
+#[test]
+fn cutting_a_selection_clears_the_active_selection_after_removing_its_pixels() {
+    let mut app = PixelEditorApp::default();
+    app.selection = Some(SelectionMask::from_region(64, 64, Region::new(2, 3, 3, 2)).unwrap());
+    let red = Rgba::new(240, 20, 10, 255);
+    app.project.set_pixel(2, 3, red);
+
+    app.copy_selection(true);
+
+    assert!(app.selection.is_none());
+    assert_eq!(app.project.pixel(2, 3), Rgba::TRANSPARENT);
+    assert_eq!(app.clipboard.as_ref().unwrap().pixels[0], red);
+}
+
+#[test]
+fn paste_preview_only_commits_pixels_inside_the_active_selection() {
+    let mut app = PixelEditorApp::default();
+    app.selection = Some(SelectionMask::from_region(64, 64, Region::new(2, 2, 1, 1)).unwrap());
+    app.clipboard = Some(Arc::new(PixelBuffer {
+        width: 3,
+        height: 3,
+        pixels: vec![Rgba::new(240, 20, 10, 255); 9],
+    }));
+    app.start_paste_preview(&egui::Context::default());
+    let preview = app.paste_preview.as_mut().unwrap();
+    preview.x = 1.0;
+    preview.y = 1.0;
+
+    app.commit_paste_preview();
+
+    assert_eq!(app.project.pixel(1, 1), Rgba::TRANSPARENT);
+    assert_eq!(app.project.pixel(2, 2), Rgba::new(240, 20, 10, 255));
+    assert_eq!(app.project.pixel(3, 3), Rgba::TRANSPARENT);
+}
+
+#[test]
+fn paste_preview_can_be_committed_partly_above_and_left_of_the_canvas() {
+    let mut app = PixelEditorApp::default();
+    app.clipboard = Some(Arc::new(PixelBuffer {
+        width: 2,
+        height: 2,
+        pixels: vec![
+            Rgba::new(10, 20, 30, 255),
+            Rgba::new(40, 50, 60, 255),
+            Rgba::new(70, 80, 90, 255),
+            Rgba::new(100, 110, 120, 255),
+        ],
+    }));
+    app.start_paste_preview(&egui::Context::default());
+    let preview = app.paste_preview.as_mut().unwrap();
+    preview.x = -1.0;
+    preview.y = -1.0;
+
+    app.commit_paste_preview();
+
+    assert_eq!(app.project.pixel(0, 0), Rgba::new(100, 110, 120, 255));
+}
+
+#[test]
+fn circle_selection_keeps_its_shape_when_dragged_past_the_canvas_edge() {
+    let selection =
+        SelectionMask::from_drag(10, 10, (7, 3), (13, 9), SelectionMode::Circle, &[]).unwrap();
+
+    assert!(selection.contains(9, 3));
+    assert!(!selection.contains(7, 3));
+}
+
+#[test]
+fn paste_resize_is_uniform_when_ctrl_is_held() {
+    let (x, y, width, height) = resize_paste_preview(
+        10.0,
+        20.0,
+        8.0,
+        6.0,
+        0.0,
+        PasteCorner::BottomRight,
+        Vec2::new(4.0, 0.0),
+        true,
+        64.0,
+        64.0,
+    );
+
+    assert_eq!((x, y, width, height), (10.0, 20.0, 11.0, 8.0));
+    assert!((width / height - 8.0 / 6.0).abs() < 0.1);
+}
+
+#[test]
+fn paste_resize_is_free_when_ctrl_is_not_held() {
+    let (x, y, width, height) = resize_paste_preview(
+        10.0,
+        20.0,
+        8.0,
+        6.0,
+        0.0,
+        PasteCorner::BottomRight,
+        Vec2::new(4.0, 0.0),
+        false,
+        64.0,
+        64.0,
+    );
+
+    assert_eq!((x, y, width, height), (10.0, 20.0, 12.0, 6.0));
+}
+
+#[test]
+fn paste_resize_keeps_the_opposite_corner_fixed_after_rotation() {
+    let resized = resize_paste_preview(
+        10.0,
+        20.0,
+        8.0,
+        4.0,
+        std::f32::consts::FRAC_PI_2,
+        PasteCorner::BottomRight,
+        Vec2::new(4.0, 2.0),
+        true,
+        64.0,
+        64.0,
+    );
+
+    assert_eq!(resized, (7.0, 21.0, 12.0, 6.0));
+}
+
+#[test]
+fn paste_resize_keeps_the_opposite_corner_fixed_at_arbitrary_rotation() {
+    let rotation = std::f32::consts::FRAC_PI_4;
+    let corner = PasteCorner::BottomRight;
+    let (direction_x, direction_y) = corner.directions();
+    let original_center = Vec2::new(14.0, 22.0);
+    let anchor = original_center
+        + rotate_paste_vector(Vec2::new(-direction_x * 4.0, -direction_y * 2.0), rotation);
+
+    let (x, y, width, height) = resize_paste_preview(
+        10.0,
+        20.0,
+        8.0,
+        4.0,
+        rotation,
+        corner,
+        Vec2::new(4.0, 2.0),
+        true,
+        64.0,
+        64.0,
+    );
+    let resized_anchor = Vec2::new(x + width * 0.5, y + height * 0.5)
+        + rotate_paste_vector(
+            Vec2::new(-direction_x * width * 0.5, -direction_y * height * 0.5),
+            rotation,
+        );
+
+    assert!((resized_anchor - anchor).length() < 1e-5);
+}
+
+#[test]
+fn paste_preview_positions_snap_to_whole_pixels_during_interaction() {
+    assert_eq!(snap_paste_position(4.49), 4.0);
+    assert_eq!(snap_paste_position(-2.6), -3.0);
+}
+
+#[test]
+fn paste_rotation_uses_the_short_delta_across_the_angle_wrap() {
+    let start = std::f32::consts::PI - 0.1;
+    let current = -std::f32::consts::PI + 0.1;
+
+    assert!((paste_rotation_delta(start, current) - 0.2).abs() < 1e-5);
+    assert!((paste_rotation_delta(current, start) + 0.2).abs() < 1e-5);
+}
+
+#[test]
+fn paste_rotation_accumulates_a_full_turn_across_angle_wraps() {
+    let angles = [2.8, -2.8, -1.5, 0.0, 1.5, 2.8];
+    let rotation: f32 = angles
+        .windows(2)
+        .map(|pair| paste_rotation_delta(pair[0], pair[1]))
+        .sum();
+
+    assert!((rotation - std::f32::consts::TAU).abs() < 1e-5);
+}
+
+#[test]
+fn rotated_paste_transform_keeps_the_output_pixel_origin_aligned() {
+    let (x, y) = snapped_paste_transform(10.0, 20.0, 8.0, 4.0, std::f32::consts::FRAC_PI_4);
+    let (output_width, output_height) =
+        rotated_pixel_dimensions(8, 4, std::f32::consts::FRAC_PI_4).unwrap();
+    let origin_x = x + 4.0 - output_width as f32 * 0.5;
+    let origin_y = y + 2.0 - output_height as f32 * 0.5;
+
+    assert_eq!(origin_x.fract(), 0.0);
+    assert_eq!(origin_y.fract(), 0.0);
+}
+
+#[test]
+fn paste_resize_uses_nearest_neighbor_pixel_centers() {
+    let red = Rgba::new(240, 20, 10, 255);
+    let blue = Rgba::new(20, 40, 240, 255);
+    let resized = resize_pixel_buffer(
+        &PixelBuffer {
+            width: 2,
+            height: 1,
+            pixels: vec![red, blue],
+        },
+        3,
+        1,
+    )
+    .unwrap();
+
+    assert_eq!(resized.pixels, vec![red, blue, blue]);
+}
+
+#[test]
+fn paste_preview_and_commit_share_the_same_rasterized_transform() {
+    let red = Rgba::new(240, 20, 10, 255);
+    let blue = Rgba::new(20, 40, 240, 255);
+    let mut app = PixelEditorApp::default();
+    app.clipboard = Some(Arc::new(PixelBuffer {
+        width: 2,
+        height: 1,
+        pixels: vec![red, blue],
+    }));
+    let context = egui::Context::default();
+    app.start_paste_preview(&context);
+    let preview = app.paste_preview.as_mut().unwrap();
+    preview.x = 10.0;
+    preview.y = 10.0;
+    preview.width = 3.0;
+    preview.height = 1.0;
+    preview.rotation = std::f32::consts::FRAC_PI_2;
+
+    app.refresh_paste_preview_texture(&context);
+
+    let expected = transform_paste_buffer(
+        app.paste_preview.as_ref().unwrap().buffer.as_ref(),
+        3,
+        1,
+        std::f32::consts::FRAC_PI_2,
+    )
+    .unwrap();
+    let preview = app.paste_preview.as_ref().unwrap();
+    assert_eq!(preview.texture_size, [expected.width, expected.height]);
+    assert_eq!(preview.rendered_rotation, preview.rotation);
+    assert_eq!(
+        pixel_buffer_color_image(&expected).pixels,
+        vec![
+            Color32::from_rgba_unmultiplied(240, 20, 10, 255),
+            Color32::from_rgba_unmultiplied(20, 40, 240, 255),
+            Color32::from_rgba_unmultiplied(20, 40, 240, 255),
+        ]
+    );
+
+    app.commit_paste_preview();
+
+    for (index, color) in expected.pixels.iter().enumerate() {
+        assert_eq!(app.project.pixel(11, 9 + index), *color);
+    }
+}
+
+#[test]
+fn paste_preview_rotation_transforms_pixels_and_keeps_transparent_holes() {
+    let red = Rgba::new(240, 20, 10, 255);
+    let blue = Rgba::new(20, 40, 240, 255);
+    let rotated = rotate_pixel_buffer(
+        PixelBuffer {
+            width: 2,
+            height: 1,
+            pixels: vec![red, blue],
+        },
+        std::f32::consts::FRAC_PI_2,
+    )
+    .unwrap();
+
+    assert_eq!((rotated.width, rotated.height), (1, 2));
+    assert_eq!(rotated.pixels, vec![red, blue]);
+}
+
+#[test]
+fn pasting_transparent_pixels_does_not_erase_existing_canvas_pixels() {
+    let mut app = PixelEditorApp::default();
+    let existing = Rgba::new(10, 20, 30, 255);
+    app.project.set_pixel(1, 0, existing);
+    app.clipboard = Some(Arc::new(PixelBuffer {
+        width: 2,
+        height: 1,
+        pixels: vec![Rgba::new(200, 30, 20, 255), Rgba::TRANSPARENT],
+    }));
+    app.start_paste_preview(&egui::Context::default());
+    let preview = app.paste_preview.as_mut().unwrap();
+    preview.x = 0.0;
+    preview.y = 0.0;
+
+    app.commit_paste_preview();
+
+    assert_eq!(app.project.pixel(0, 0), Rgba::new(200, 30, 20, 255));
+    assert_eq!(app.project.pixel(1, 0), existing);
+    assert_eq!(app.project.pixel(2, 0), Rgba::TRANSPARENT);
 }
 
 fn run_canvas_input_frame(
@@ -523,6 +1029,53 @@ fn pointer_coordinates_can_be_outside_canvas() {
     assert_eq!(
         canvas_pixel_from_pointer(Pos2::new(9.0, 19.0), canvas, 10.0),
         (-1, -1)
+    );
+}
+
+#[test]
+fn selection_drag_continues_outside_viewport_and_edits_only_selected_pixels() {
+    let context = egui::Context::default();
+    let mut app = PixelEditorApp::default();
+    app.left_tool = Tool::Select;
+
+    run_canvas_input_frame(&context, &mut app, Vec::new());
+    let start = Pos2::new(200.0, 200.0);
+    let outside_viewport = Pos2::new(410.0, 200.0);
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(start),
+            pointer_button_event(start, true),
+        ],
+    );
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![egui::Event::PointerMoved(outside_viewport)],
+    );
+    run_canvas_input_frame(
+        &context,
+        &mut app,
+        vec![pointer_button_event(outside_viewport, false)],
+    );
+
+    assert!(app.pixel_is_selected(app.project.width - 1, app.project.height / 2));
+    assert!(!app.pixel_is_selected(app.project.width / 2 - 1, app.project.height / 2));
+
+    app.color = Color32::from_rgb(240, 40, 30);
+    assert!(app.paint_pixel(
+        Tool::Pencil,
+        (app.project.width - 1, app.project.height / 2)
+    ));
+    app.paint_pixel(
+        Tool::Pencil,
+        (app.project.width / 2 - 1, app.project.height / 2),
+    );
+    assert_eq!(
+        app.project
+            .pixel(app.project.width / 2 - 1, app.project.height / 2),
+        Rgba::TRANSPARENT
     );
 }
 

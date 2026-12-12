@@ -10,6 +10,11 @@ pub use model::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+fn mask_contains(mask: &[u64], index: usize) -> bool {
+    mask.get(index / u64::BITS as usize)
+        .is_some_and(|word| word & (1_u64 << (index % u64::BITS as usize)) != 0)
+}
+
 impl PixelProject {
     pub fn new(width: usize, height: usize) -> Result<Self, String> {
         if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
@@ -289,7 +294,7 @@ impl PixelProject {
             (from.0 as isize, from.1 as isize),
             (to.0 as isize, to.1 as isize),
             |x, y| {
-                self.paint_brush(x, y, color, brush_size, brush_shape);
+                self.paint_brush(x, y, color, brush_size, brush_shape, None);
             },
         );
         self.sync_linked_cels(self.current_frame);
@@ -313,6 +318,18 @@ impl PixelProject {
         brush_size: usize,
         brush_shape: BrushShape,
     ) -> bool {
+        self.paint_line_signed_with_shape_mask(from, to, color, brush_size, brush_shape, None)
+    }
+
+    pub fn paint_line_signed_with_shape_mask(
+        &mut self,
+        from: (isize, isize),
+        to: (isize, isize),
+        color: Rgba,
+        brush_size: usize,
+        brush_shape: BrushShape,
+        selection_mask: Option<&[u64]>,
+    ) -> bool {
         if brush_size == 0 {
             return false;
         }
@@ -323,7 +340,8 @@ impl PixelProject {
                     BrushShape::Square => 2,
                     BrushShape::Circle => 3,
                 });
-        if brush_size >= full_canvas_brush_size
+        if selection_mask.is_none()
+            && brush_size >= full_canvas_brush_size
             && from.0 >= 0
             && from.1 >= 0
             && from.0 < self.width as isize
@@ -337,7 +355,7 @@ impl PixelProject {
 
         let mut painted = false;
         for_each_line_point(from, to, |x, y| {
-            painted |= self.paint_brush(x, y, color, brush_size, brush_shape);
+            painted |= self.paint_brush(x, y, color, brush_size, brush_shape, selection_mask);
         });
         if painted {
             self.sync_linked_cels(self.current_frame);
@@ -352,6 +370,7 @@ impl PixelProject {
         color: Rgba,
         brush_size: usize,
         brush_shape: BrushShape,
+        selection_mask: Option<&[u64]>,
     ) -> bool {
         if brush_size == 0 {
             return false;
@@ -377,6 +396,9 @@ impl PixelProject {
                     continue;
                 }
                 let index = py * self.width + px;
+                if selection_mask.is_some_and(|mask| !mask_contains(mask, index)) {
+                    continue;
+                }
                 pixels[index] = color;
             }
         }
@@ -433,10 +455,23 @@ impl PixelProject {
     }
 
     pub fn fill_at(&mut self, x: usize, y: usize, color: Rgba) -> bool {
+        self.fill_at_with_mask(x, y, color, None)
+    }
+
+    pub fn fill_at_with_mask(
+        &mut self,
+        x: usize,
+        y: usize,
+        color: Rgba,
+        selection_mask: Option<&[u64]>,
+    ) -> bool {
         if x >= self.width || y >= self.height {
             return false;
         }
         let start_index = y * self.width + x;
+        if selection_mask.is_some_and(|mask| !mask_contains(mask, start_index)) {
+            return false;
+        }
         let pixels =
             Arc::make_mut(&mut self.frames[self.current_frame].cels[self.current_layer].pixels);
         let target = pixels[start_index];
@@ -445,7 +480,9 @@ impl PixelProject {
         }
         let mut pending = vec![start_index];
         while let Some(index) = pending.pop() {
-            if pixels[index] != target {
+            if pixels[index] != target
+                || selection_mask.is_some_and(|mask| !mask_contains(mask, index))
+            {
                 continue;
             }
             pixels[index] = color;
@@ -466,6 +503,37 @@ impl PixelProject {
         }
         self.sync_linked_cels(self.current_frame);
         true
+    }
+
+    pub fn apply_destructive_effect(
+        &mut self,
+        effect: &LayerEffect,
+        region: Option<Region>,
+        selection_mask: Option<&[u64]>,
+    ) -> bool {
+        let region = region.unwrap_or(Region::new(0, 0, self.width, self.height));
+        if !region.fits(self.width, self.height) {
+            return false;
+        }
+        let mut changed = false;
+        for y in region.y..region.y + region.height {
+            for x in region.x..region.x + region.width {
+                let index = y * self.width + x;
+                if selection_mask.is_some_and(|mask| !mask_contains(mask, index)) {
+                    continue;
+                }
+                let color = self.frames[self.current_frame].cels[self.current_layer].pixels[index];
+                let transformed = Self::apply_layer_effects(color, std::slice::from_ref(effect));
+                if transformed != color {
+                    self.set_pixel_raw(index, transformed);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.sync_linked_cels(self.current_frame);
+        }
+        changed
     }
 
     pub fn copy_region(&self, region: Region) -> Option<PixelBuffer> {
@@ -492,13 +560,36 @@ impl PixelProject {
 
     pub fn cut_region(&mut self, region: Region) -> Option<PixelBuffer> {
         let buffer = self.copy_region(region)?;
+        self.clear_region_with_mask(region, None);
+        Some(buffer)
+    }
+
+    pub fn clear_region_with_mask(
+        &mut self,
+        region: Region,
+        selection_mask: Option<&[u64]>,
+    ) -> bool {
+        if !region.fits(self.width, self.height) {
+            return false;
+        }
+        let mut changed = false;
         for y in region.y..region.y + region.height {
             for x in region.x..region.x + region.width {
-                self.set_pixel_raw(y * self.width + x, Rgba::TRANSPARENT);
+                let index = y * self.width + x;
+                if selection_mask.is_some_and(|mask| !mask_contains(mask, index))
+                    || self.frames[self.current_frame].cels[self.current_layer].pixels[index]
+                        == Rgba::TRANSPARENT
+                {
+                    continue;
+                }
+                self.set_pixel_raw(index, Rgba::TRANSPARENT);
+                changed = true;
             }
         }
-        self.sync_linked_cels(self.current_frame);
-        Some(buffer)
+        if changed {
+            self.sync_linked_cels(self.current_frame);
+        }
+        changed
     }
 
     pub fn paste_pixels(&mut self, x: usize, y: usize, buffer: &PixelBuffer) -> bool {
@@ -524,9 +615,29 @@ impl PixelProject {
     }
 
     pub fn transform_region(&mut self, region: Region, transform: Transform) -> bool {
+        self.transform_region_with_mask(region, transform, None)
+    }
+
+    pub fn transform_region_with_mask(
+        &mut self,
+        region: Region,
+        transform: Transform,
+        selection_mask: Option<&[u64]>,
+    ) -> bool {
         let Some(source) = self.copy_region(region) else {
             return false;
         };
+        let mut source = source;
+        if let Some(mask) = selection_mask {
+            for source_y in 0..source.height {
+                for source_x in 0..source.width {
+                    let index = (region.y + source_y) * self.width + region.x + source_x;
+                    if !mask_contains(mask, index) {
+                        source.pixels[source_y * source.width + source_x] = Rgba::TRANSPARENT;
+                    }
+                }
+            }
+        }
         let (new_width, new_height) = match transform {
             Transform::RotateClockwise => (source.height, source.width),
             Transform::FlipHorizontal | Transform::FlipVertical => (source.width, source.height),
@@ -545,18 +656,32 @@ impl PixelProject {
         }
         for y in region.y..region.y + region.height {
             for x in region.x..region.x + region.width {
-                self.set_pixel(x, y, Rgba::TRANSPARENT);
+                let index = y * self.width + x;
+                if selection_mask.is_none_or(|mask| mask_contains(mask, index)) {
+                    self.set_pixel_raw(index, Rgba::TRANSPARENT);
+                }
             }
         }
-        self.paste_pixels(
-            region.x,
-            region.y,
-            &PixelBuffer {
-                width: new_width,
-                height: new_height,
-                pixels: transformed,
-            },
-        )
+        let mut changed = false;
+        for target_y in 0..new_height {
+            for target_x in 0..new_width {
+                let x = region.x + target_x;
+                let y = region.y + target_y;
+                if x >= self.width || y >= self.height {
+                    continue;
+                }
+                let index = y * self.width + x;
+                if selection_mask.is_some_and(|mask| !mask_contains(mask, index)) {
+                    continue;
+                }
+                self.set_pixel_raw(index, transformed[target_y * new_width + target_x]);
+                changed = true;
+            }
+        }
+        if changed {
+            self.sync_linked_cels(self.current_frame);
+        }
+        changed
     }
 
     pub fn apply_filter(&mut self, filter: PixelFilter, region: Option<Region>) -> bool {
@@ -1371,6 +1496,56 @@ mod tests {
         assert!(project.apply_filter(PixelFilter::Invert, Some(Region::new(0, 0, 1, 1))));
         assert_eq!(project.pixel(0, 0), Rgba::new(215, 175, 135, 255));
         assert_eq!(project.pixel(1, 0), Rgba::TRANSPARENT);
+    }
+
+    #[test]
+    fn drawing_fill_and_destructive_effects_respect_a_bit_mask() {
+        let mut project = PixelProject::new(3, 1).unwrap();
+        let red = Rgba::new(200, 20, 10, 255);
+        let white = Rgba::new(255, 255, 255, 255);
+        let mask = [0b0000_0101];
+
+        assert!(project.paint_line_signed_with_shape_mask(
+            (0, 0),
+            (2, 0),
+            red,
+            1,
+            BrushShape::Square,
+            Some(&mask),
+        ));
+        assert_eq!(project.pixel(1, 0), Rgba::TRANSPARENT);
+        assert!(project.fill_at_with_mask(0, 0, white, Some(&mask)));
+        assert_eq!(project.pixel(2, 0), red);
+        assert_eq!(project.pixel(1, 0), Rgba::TRANSPARENT);
+        assert!(project.apply_destructive_effect(&LayerEffect::Invert, None, Some(&mask),));
+        assert_eq!(project.pixel(0, 0), Rgba::new(0, 0, 0, 255));
+        assert_eq!(project.pixel(1, 0), Rgba::TRANSPARENT);
+        assert_eq!(project.pixel(2, 0), Rgba::new(55, 235, 245, 255));
+    }
+
+    #[test]
+    fn masked_transform_and_clear_leave_unselected_pixels_untouched() {
+        let mut project = PixelProject::new(3, 1).unwrap();
+        let red = Rgba::new(255, 0, 0, 255);
+        let green = Rgba::new(0, 255, 0, 255);
+        let blue = Rgba::new(0, 0, 255, 255);
+        project.set_pixel(0, 0, red);
+        project.set_pixel(1, 0, green);
+        project.set_pixel(2, 0, blue);
+        let mask = [0b0000_0101];
+
+        assert!(project.transform_region_with_mask(
+            Region::new(0, 0, 3, 1),
+            Transform::FlipHorizontal,
+            Some(&mask),
+        ));
+        assert_eq!(project.pixel(0, 0), blue);
+        assert_eq!(project.pixel(1, 0), green);
+        assert_eq!(project.pixel(2, 0), red);
+        assert!(project.clear_region_with_mask(Region::new(0, 0, 3, 1), Some(&mask)));
+        assert_eq!(project.pixel(0, 0), Rgba::TRANSPARENT);
+        assert_eq!(project.pixel(1, 0), green);
+        assert_eq!(project.pixel(2, 0), Rgba::TRANSPARENT);
     }
 
     #[test]

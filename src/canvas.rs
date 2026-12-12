@@ -23,6 +23,20 @@ pub(super) fn visible_grid_line_indices(
     (start.div_ceil(step) * step..=end).step_by(step)
 }
 
+pub(super) fn selection_drag_active(
+    tool: Option<Tool>,
+    button: Option<egui::PointerButton>,
+    primary_down: bool,
+    secondary_down: bool,
+) -> bool {
+    tool == Some(Tool::Select)
+        && match button {
+            Some(egui::PointerButton::Primary) => primary_down,
+            Some(egui::PointerButton::Secondary) => secondary_down,
+            _ => false,
+        }
+}
+
 pub(super) fn tool_cursor_colors(right_button_active: bool) -> (Color32, Color32) {
     if right_button_active {
         (Color32::LIGHT_GRAY, Color32::WHITE)
@@ -47,6 +61,66 @@ fn canvas_pixel_rect(
             canvas.left() + (position.0 + width as isize) as f32 * scale,
             canvas.top() + (position.1 + height as isize) as f32 * scale,
         ),
+    )
+}
+
+fn rotate_preview_point(center: Pos2, local: Vec2, rotation: f32) -> Pos2 {
+    let (sine, cosine) = rotation.sin_cos();
+    center
+        + Vec2::new(
+            local.x * cosine - local.y * sine,
+            local.x * sine + local.y * cosine,
+        )
+}
+
+fn paste_preview_corners(canvas: Rect, preview: &PastePreview, scale: f32) -> [Pos2; 4] {
+    let center = Pos2::new(
+        canvas.left() + (preview.x + preview.width * 0.5) * scale,
+        canvas.top() + (preview.y + preview.height * 0.5) * scale,
+    );
+    let half_width = preview.width * scale * 0.5;
+    let half_height = preview.height * scale * 0.5;
+    [
+        rotate_preview_point(
+            center,
+            Vec2::new(-half_width, -half_height),
+            preview.rotation,
+        ),
+        rotate_preview_point(
+            center,
+            Vec2::new(half_width, -half_height),
+            preview.rotation,
+        ),
+        rotate_preview_point(center, Vec2::new(half_width, half_height), preview.rotation),
+        rotate_preview_point(
+            center,
+            Vec2::new(-half_width, half_height),
+            preview.rotation,
+        ),
+    ]
+}
+
+fn paste_preview_contains(canvas: Rect, preview: &PastePreview, scale: f32, pointer: Pos2) -> bool {
+    let center = Pos2::new(
+        canvas.left() + (preview.x + preview.width * 0.5) * scale,
+        canvas.top() + (preview.y + preview.height * 0.5) * scale,
+    );
+    let relative = pointer - center;
+    let (sine, cosine) = preview.rotation.sin_cos();
+    let local_x = relative.x * cosine + relative.y * sine;
+    let local_y = -relative.x * sine + relative.y * cosine;
+    local_x.abs() <= preview.width * scale * 0.5 && local_y.abs() <= preview.height * scale * 0.5
+}
+
+fn paste_rotation_handle(canvas: Rect, preview: &PastePreview, scale: f32) -> Pos2 {
+    let center = Pos2::new(
+        canvas.left() + (preview.x + preview.width * 0.5) * scale,
+        canvas.top() + (preview.y + preview.height * 0.5) * scale,
+    );
+    rotate_preview_point(
+        center,
+        Vec2::new(0.0, -(preview.height * scale * 0.5 + 18.0)),
+        preview.rotation,
     )
 }
 
@@ -251,27 +325,36 @@ impl PixelEditorApp {
         }
     }
 
-    fn paint_pixel(&mut self, tool: Tool, position: (usize, usize)) -> bool {
+    pub(super) fn paint_pixel(&mut self, tool: Tool, position: (usize, usize)) -> bool {
+        if !self.pixel_is_selected(position.0, position.1)
+            && matches!(tool, Tool::Fill | Tool::Picker)
+        {
+            return false;
+        }
         match tool {
             Tool::Pencil => {
                 let tool_settings = self.tool_settings[tool.index()];
-                self.project.paint_line_with_shape(
-                    position,
-                    position,
+                let selection_mask = self.selection_mask_bits().map(|mask| mask.to_vec());
+                self.project.paint_line_signed_with_shape_mask(
+                    (position.0 as isize, position.1 as isize),
+                    (position.0 as isize, position.1 as isize),
                     Rgba(self.color.to_array()),
                     tool_settings.brush_size,
                     tool_settings.brush_shape,
+                    selection_mask.as_deref(),
                 );
                 true
             }
             Tool::Eraser => {
                 let tool_settings = self.tool_settings[tool.index()];
-                self.project.paint_line_with_shape(
-                    position,
-                    position,
+                let selection_mask = self.selection_mask_bits().map(|mask| mask.to_vec());
+                self.project.paint_line_signed_with_shape_mask(
+                    (position.0 as isize, position.1 as isize),
+                    (position.0 as isize, position.1 as isize),
                     Rgba::TRANSPARENT,
                     tool_settings.brush_size,
                     tool_settings.brush_shape,
+                    selection_mask.as_deref(),
                 );
                 true
             }
@@ -279,7 +362,13 @@ impl PixelEditorApp {
                 let color = Rgba(self.color.to_array());
                 if self.project.pixel(position.0, position.1) != color {
                     self.project.begin_edit(&mut self.history);
-                    self.project.fill_at(position.0, position.1, color)
+                    let selection_mask = self.selection_mask_bits().map(|mask| mask.to_vec());
+                    self.project.fill_at_with_mask(
+                        position.0,
+                        position.1,
+                        color,
+                        selection_mask.as_deref(),
+                    )
                 } else {
                     false
                 }
@@ -299,6 +388,9 @@ impl PixelEditorApp {
     }
 
     fn fill_drag_position(&mut self, position: (usize, usize)) -> bool {
+        if !self.pixel_is_selected(position.0, position.1) {
+            return false;
+        }
         let color = Rgba(self.color.to_array());
         if self.project.pixel(position.0, position.1) == color {
             return false;
@@ -307,10 +399,15 @@ impl PixelEditorApp {
             self.project.begin_edit(&mut self.history);
             self.stroke_edit_started = true;
         }
-        self.project.fill_at(position.0, position.1, color)
+        let selection_mask = self.selection_mask_bits().map(|mask| mask.to_vec());
+        self.project
+            .fill_at_with_mask(position.0, position.1, color, selection_mask.as_deref())
     }
 
     pub(super) fn pick_color_at(&mut self, position: (usize, usize)) {
+        if !self.pixel_is_selected(position.0, position.1) {
+            return;
+        }
         let pixel =
             self.project
                 .composite_pixel(self.project.current_frame, position.0, position.1);
@@ -331,7 +428,9 @@ impl PixelEditorApp {
         outline_width: f32,
     ) {
         let mut base = tool.base(1, hovered_color);
-        base.hover_outline = outline_color;
+        if tool != Tool::Select {
+            base.hover_outline = outline_color;
+        }
         base.hover_outline_width = outline_width;
         if start.is_none()
             && matches!(
@@ -358,21 +457,23 @@ impl PixelEditorApp {
         if tool == Tool::Select {
             let preview = canvas_pixel_rect(canvas, position, 1, 1, scale);
             base.apply_hover(painter, preview);
-            if let Some(start) = start {
-                if let Some(region) = clipped_region_from_signed(
-                    start,
-                    position,
-                    self.project.width,
-                    self.project.height,
-                ) {
-                    let selection = canvas_pixel_rect(
-                        canvas,
-                        (region.x as isize, region.y as isize),
-                        region.width,
-                        region.height,
-                        scale,
-                    );
-                    base.apply_hover(painter, selection);
+            if self.selection_mode == SelectionMode::Rectangle {
+                if let Some(start) = start {
+                    if let Some(region) = clipped_region_from_signed(
+                        start,
+                        position,
+                        self.project.width,
+                        self.project.height,
+                    ) {
+                        let selection = canvas_pixel_rect(
+                            canvas,
+                            (region.x as isize, region.y as isize),
+                            region.width,
+                            region.height,
+                            scale,
+                        );
+                        base.apply_hover(painter, selection);
+                    }
                 }
             }
         } else if matches!(
@@ -451,6 +552,7 @@ impl PixelEditorApp {
             middle_down,
             middle_released,
             space_down,
+            ctrl_down,
             pointer_delta,
             wheel_input,
         ) = ctx.input(|input| {
@@ -468,6 +570,7 @@ impl PixelEditorApp {
                 input.pointer.button_down(egui::PointerButton::Middle),
                 input.pointer.button_released(egui::PointerButton::Middle),
                 input.key_down(egui::Key::Space) && !keyboard_input_captured,
+                input.modifiers.ctrl,
                 input.pointer.delta(),
                 canvas_wheel_input(&input.events, input.modifiers.ctrl),
             )
@@ -583,6 +686,7 @@ impl PixelEditorApp {
                 };
             });
         }
+        self.refresh_paste_preview_texture(ctx);
         let painter = ui.painter_at(viewport);
         painter.rect_filled(viewport, 0.0, settings.workspace_background);
         painter.rect_filled(rect, 3.0, Color32::from_rgb(24, 27, 35));
@@ -689,30 +793,293 @@ impl PixelEditorApp {
                 );
             }
         }
-        if let Some(selection) = self.selection {
-            let selection_rect = Rect::from_min_max(
+        if let Some(selection) = &self.selection {
+            if let Some(bounds) = selection.bounds() {
+                let selection_preview_active = selection_drag_active(
+                    self.stroke_tool,
+                    self.stroke_button,
+                    primary_down,
+                    secondary_down,
+                );
+                let min_x = bounds.x.max(
+                    ((visible_rect.left() - rect.left()) / scale)
+                        .floor()
+                        .max(0.0) as usize,
+                );
+                let min_y = bounds
+                    .y
+                    .max(((visible_rect.top() - rect.top()) / scale).floor().max(0.0) as usize);
+                let max_x = (bounds.x + bounds.width).min(
+                    ((visible_rect.right() - rect.left()) / scale)
+                        .ceil()
+                        .max(0.0) as usize,
+                );
+                let max_y = (bounds.y + bounds.height).min(
+                    ((visible_rect.bottom() - rect.top()) / scale)
+                        .ceil()
+                        .max(0.0) as usize,
+                );
+                let outline = egui::Stroke::new(1.25_f32, Color32::from_rgb(255, 215, 90));
+                if selection.is_rectangular() {
+                    let selection_rect = Rect::from_min_max(
+                        Pos2::new(
+                            rect.left() + bounds.x as f32 * scale,
+                            rect.top() + bounds.y as f32 * scale,
+                        ),
+                        Pos2::new(
+                            rect.left() + (bounds.x + bounds.width) as f32 * scale,
+                            rect.top() + (bounds.y + bounds.height) as f32 * scale,
+                        ),
+                    );
+                    painter.rect_stroke(selection_rect, 0.0, outline, egui::StrokeKind::Inside);
+                } else {
+                    let selection_rect = Rect::from_min_max(
+                        Pos2::new(
+                            rect.left() + bounds.x as f32 * scale,
+                            rect.top() + bounds.y as f32 * scale,
+                        ),
+                        Pos2::new(
+                            rect.left() + (bounds.x + bounds.width) as f32 * scale,
+                            rect.top() + (bounds.y + bounds.height) as f32 * scale,
+                        ),
+                    );
+                    if selection_preview_active {
+                        painter.rect_stroke(
+                            selection_rect,
+                            0.0,
+                            egui::Stroke::new(outline.width, Color32::WHITE),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    for y in min_y..max_y {
+                        for x in min_x..max_x {
+                            if !selection.contains(x, y) {
+                                continue;
+                            }
+                            let left = rect.left() + x as f32 * scale;
+                            let top = rect.top() + y as f32 * scale;
+                            let right = left + scale;
+                            let bottom = top + scale;
+                            if y == 0 || !selection.contains(x, y - 1) {
+                                painter.line_segment(
+                                    [Pos2::new(left, top), Pos2::new(right, top)],
+                                    outline,
+                                );
+                            }
+                            if x + 1 == self.project.width || !selection.contains(x + 1, y) {
+                                painter.line_segment(
+                                    [Pos2::new(right, top), Pos2::new(right, bottom)],
+                                    outline,
+                                );
+                            }
+                            if y + 1 == self.project.height || !selection.contains(x, y + 1) {
+                                painter.line_segment(
+                                    [Pos2::new(left, bottom), Pos2::new(right, bottom)],
+                                    outline,
+                                );
+                            }
+                            if x == 0 || !selection.contains(x - 1, y) {
+                                painter.line_segment(
+                                    [Pos2::new(left, top), Pos2::new(left, bottom)],
+                                    outline,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(preview) = &self.paste_preview {
+            let corners = paste_preview_corners(rect, preview, scale);
+            let center_x = preview.x + preview.width * 0.5;
+            let center_y = preview.y + preview.height * 0.5;
+            let raster_origin_x = (center_x - preview.texture_size[0] as f32 * 0.5).round();
+            let raster_origin_y = (center_y - preview.texture_size[1] as f32 * 0.5).round();
+            let raster_rect = Rect::from_min_size(
                 Pos2::new(
-                    rect.left() + selection.x as f32 * scale,
-                    rect.top() + selection.y as f32 * scale,
+                    rect.left() + raster_origin_x * scale,
+                    rect.top() + raster_origin_y * scale,
                 ),
-                Pos2::new(
-                    rect.left() + (selection.x + selection.width) as f32 * scale,
-                    rect.top() + (selection.y + selection.height) as f32 * scale,
+                Vec2::new(
+                    preview.texture_size[0] as f32 * scale,
+                    preview.texture_size[1] as f32 * scale,
                 ),
             );
-            painter.rect_stroke(
-                selection_rect,
-                0.0,
-                egui::Stroke::new(1.5_f32, Color32::from_rgb(255, 215, 90)),
-                egui::StrokeKind::Inside,
+            painter.image(
+                preview.texture.id(),
+                raster_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
             );
+
+            let outline = egui::Stroke::new(1.5_f32, Color32::from_rgb(92, 190, 255));
+            for index in 0..4 {
+                painter.line_segment([corners[index], corners[(index + 1) % 4]], outline);
+            }
+            for corner in corners {
+                painter.rect_filled(
+                    Rect::from_center_size(corner, Vec2::splat(8.0)),
+                    1.0,
+                    Color32::from_rgb(92, 190, 255),
+                );
+            }
+            let top_center = corners[0].lerp(corners[1], 0.5);
+            let rotate_handle = paste_rotation_handle(rect, preview, scale);
+            painter.line_segment([top_center, rotate_handle], outline);
+            painter.circle_filled(rotate_handle, 5.0, Color32::from_rgb(255, 190, 92));
         }
         let canvas_position =
             canvas_pointer.map(|position| canvas_pixel_from_pointer(position, rect, scale));
+        let selection_position =
+            if self.stroke_tool == Some(Tool::Select) && self.stroke_button.is_some() {
+                pointer_pos
+                    .map(|position| canvas_pixel_from_pointer(position, rect, scale))
+                    .or(canvas_position)
+            } else {
+                canvas_position
+            };
         let pointer_pixel = canvas_position.and_then(|position| {
             canvas_pixel_if_inside(position, self.project.width, self.project.height)
         });
         let brush_position = brush_pixel_at_pointer(canvas_pointer, viewport, rect, scale);
+        let paste_pending_at_frame_start = self.paste_preview.is_some();
+        if let Some(pointer) = pointer_pos {
+            if primary_pressed {
+                if let Some(preview) = &self.paste_preview {
+                    let corners = paste_preview_corners(rect, preview, scale);
+                    let rotate_handle = paste_rotation_handle(rect, preview, scale);
+                    if pointer.distance(rotate_handle) <= 9.0 {
+                        let center = Pos2::new(
+                            rect.left() + (preview.x + preview.width * 0.5) * scale,
+                            rect.top() + (preview.y + preview.height * 0.5) * scale,
+                        );
+                        if let Some(preview) = self.paste_preview.as_mut() {
+                            preview.dragging = Some(PasteDrag::Rotate {
+                                last_angle: (pointer.y - center.y).atan2(pointer.x - center.x),
+                                center: Vec2::new(
+                                    preview.x + preview.width * 0.5,
+                                    preview.y + preview.height * 0.5,
+                                ),
+                            });
+                        }
+                    } else if let Some((_, corner)) = corners
+                        .iter()
+                        .zip([
+                            PasteCorner::TopLeft,
+                            PasteCorner::TopRight,
+                            PasteCorner::BottomRight,
+                            PasteCorner::BottomLeft,
+                        ])
+                        .find(|(position, _)| pointer.distance(**position) <= 8.0)
+                    {
+                        if let Some(preview) = self.paste_preview.as_mut() {
+                            preview.dragging = Some(PasteDrag::Resize {
+                                start: pointer,
+                                x: preview.x,
+                                y: preview.y,
+                                width: preview.width,
+                                height: preview.height,
+                                rotation: preview.rotation,
+                                corner,
+                            });
+                        }
+                    } else if paste_preview_contains(rect, preview, scale, pointer) {
+                        if let Some(preview) = self.paste_preview.as_mut() {
+                            preview.dragging = Some(PasteDrag::Move {
+                                offset: pointer
+                                    - Pos2::new(
+                                        rect.left() + preview.x * scale,
+                                        rect.top() + preview.y * scale,
+                                    ),
+                            });
+                        }
+                    } else {
+                        self.commit_paste_preview();
+                    }
+                }
+            }
+            if primary_down {
+                if let Some(preview) = self.paste_preview.as_mut() {
+                    match preview.dragging {
+                        Some(PasteDrag::Move { offset }) => {
+                            let x = (pointer.x - rect.left() - offset.x) / scale;
+                            let y = (pointer.y - rect.top() - offset.y) / scale;
+                            (preview.x, preview.y) = snapped_paste_transform(
+                                x,
+                                y,
+                                preview.width,
+                                preview.height,
+                                preview.rotation,
+                            );
+                        }
+                        Some(PasteDrag::Resize {
+                            start,
+                            x,
+                            y,
+                            width,
+                            height,
+                            rotation,
+                            corner,
+                        }) => {
+                            let screen_delta = pointer - start;
+                            let (sine, cosine) = rotation.sin_cos();
+                            let local_delta = Vec2::new(
+                                (screen_delta.x * cosine + screen_delta.y * sine) / scale,
+                                (-screen_delta.x * sine + screen_delta.y * cosine) / scale,
+                            );
+                            (preview.x, preview.y, preview.width, preview.height) =
+                                resize_paste_preview(
+                                    x,
+                                    y,
+                                    width,
+                                    height,
+                                    rotation,
+                                    corner,
+                                    local_delta,
+                                    ctrl_down,
+                                    self.project.width as f32,
+                                    self.project.height as f32,
+                                );
+                        }
+                        Some(PasteDrag::Rotate { last_angle, center }) => {
+                            let center_screen = Pos2::new(
+                                rect.left() + center.x * scale,
+                                rect.top() + center.y * scale,
+                            );
+                            let current_angle =
+                                (pointer.y - center_screen.y).atan2(pointer.x - center_screen.x);
+                            preview.rotation += paste_rotation_delta(last_angle, current_angle);
+                            preview.x = center.x - preview.width * 0.5;
+                            preview.y = center.y - preview.height * 0.5;
+                            preview.dragging = Some(PasteDrag::Rotate {
+                                last_angle: current_angle,
+                                center,
+                            });
+                        }
+                        None => {}
+                    }
+                }
+            }
+        } else if primary_pressed && self.paste_preview.is_some() {
+            self.commit_paste_preview();
+        }
+        if primary_released {
+            if let Some(preview) = self.paste_preview.as_mut() {
+                if matches!(
+                    preview.dragging,
+                    Some(PasteDrag::Resize { .. } | PasteDrag::Rotate { .. })
+                ) {
+                    (preview.x, preview.y) = snapped_paste_transform(
+                        preview.x,
+                        preview.y,
+                        preview.width,
+                        preview.height,
+                        preview.rotation,
+                    );
+                }
+                preview.dragging = None;
+            }
+        }
         if middle_pressed {
             self.middle_click = canvas_pointer
                 .zip(pointer_pixel)
@@ -844,7 +1211,7 @@ impl PixelEditorApp {
                 );
             }
         }
-        if !pan_active {
+        if !pan_active && !paste_pending_at_frame_start {
             let pressed_button = if primary_pressed {
                 Some(egui::PointerButton::Primary)
             } else if secondary_pressed {
@@ -887,13 +1254,15 @@ impl PixelEditorApp {
                             Rgba(self.color.to_array())
                         };
                         let tool_settings = self.tool_settings[tool.index()];
+                        let selection_mask = self.selection_mask_bits().map(|mask| mask.to_vec());
                         if self.stroke_edit_started
-                            && self.project.paint_line_signed_with_shape(
+                            && self.project.paint_line_signed_with_shape_mask(
                                 position,
                                 position,
                                 color,
                                 tool_settings.brush_size,
                                 tool_settings.brush_shape,
+                                selection_mask.as_deref(),
                             )
                         {
                             self.mark_brush_changed(tool, position, position);
@@ -908,7 +1277,10 @@ impl PixelEditorApp {
                     self.last_pixel = Some(position);
                     self.last_brush_pixel = None;
                     if tool == Tool::Select {
-                        self.selection = Some(Region::new(pixel.0, pixel.1, 1, 1));
+                        self.selection_before_drag = self.selection.clone();
+                        self.selection_path.clear();
+                        self.selection_path.push(position);
+                        self.set_selection_from_drag(position, position);
                     }
                     self.stroke_edit_started = false;
                     let changed = if tool == Tool::Fill {
@@ -926,8 +1298,11 @@ impl PixelEditorApp {
             } else if should_continue_stroke(
                 self.stroke_tool,
                 stroke_down,
-                self.stroke_button
-                    .is_some_and(|button| response.dragged_by(button) || canvas_pointer.is_some()),
+                self.stroke_button.is_some_and(|button| {
+                    response.dragged_by(button)
+                        || canvas_pointer.is_some()
+                        || self.stroke_tool == Some(Tool::Select)
+                }),
             ) {
                 let tool = self.stroke_tool.unwrap_or(self.left_tool);
                 if is_brush_tool(tool) {
@@ -946,29 +1321,39 @@ impl PixelEditorApp {
                             Rgba(self.color.to_array())
                         };
                         let tool_settings = self.tool_settings[tool.index()];
+                        let selection_mask = self.selection_mask_bits().map(|mask| mask.to_vec());
                         if self.stroke_edit_started
-                            && self.project.paint_line_signed_with_shape(
+                            && self.project.paint_line_signed_with_shape_mask(
                                 last,
                                 position,
                                 color,
                                 tool_settings.brush_size,
                                 tool_settings.brush_shape,
+                                selection_mask.as_deref(),
                             )
                         {
                             self.mark_brush_changed(tool, last, position);
                         }
                         self.last_brush_pixel = Some(position);
                     }
-                } else if let Some(position) = canvas_position {
+                } else if let Some(position) = if tool == Tool::Select {
+                    selection_position
+                } else {
+                    canvas_position
+                } {
                     match tool {
                         Tool::Select => {
                             if let Some(start) = self.stroke_start {
-                                self.selection = clipped_region_from_signed(
-                                    start,
-                                    position,
-                                    self.project.width,
-                                    self.project.height,
-                                );
+                                if self.selection_mode == SelectionMode::Freehand {
+                                    let last = self.selection_path.last().copied().unwrap_or(start);
+                                    let mut points = Vec::new();
+                                    for_each_line_point(last, position, |x, y| {
+                                        points.push((x as isize, y as isize));
+                                    });
+                                    self.selection_path.extend(points.into_iter().skip(1));
+                                }
+                                self.set_selection_from_drag(start, position);
+                                self.last_pixel = Some(position);
                             }
                         }
                         Tool::Fill => {
@@ -984,19 +1369,28 @@ impl PixelEditorApp {
             }
         }
         let stroke_released = self.stroke_button.is_some_and(|button| {
-            let button_released = match button {
-                egui::PointerButton::Primary => primary_released,
-                egui::PointerButton::Secondary => secondary_released,
-                _ => false,
+            let (button_down, button_released) = match button {
+                egui::PointerButton::Primary => (primary_down, primary_released),
+                egui::PointerButton::Secondary => (secondary_down, secondary_released),
+                _ => (false, false),
             };
-            button_released || response.drag_stopped_by(button)
+            stroke_release_detected(
+                button_down,
+                button_released,
+                response.drag_stopped_by(button),
+            )
         });
         if stroke_released {
+            let tool = self.stroke_tool.unwrap_or(self.left_tool);
+            let end_position = if tool == Tool::Select {
+                selection_position
+            } else {
+                canvas_position
+            };
             if let (Some(start), Some(position)) =
-                (self.stroke_start, canvas_position.or(self.last_pixel))
+                (self.stroke_start, end_position.or(self.last_pixel))
             {
                 let color = Rgba(self.color.to_array());
-                let tool = self.stroke_tool.unwrap_or(self.left_tool);
                 match tool {
                     Tool::Line
                     | Tool::Rectangle
@@ -1013,7 +1407,10 @@ impl PixelEditorApp {
                             tool_settings.brush_size,
                             tool_settings.brush_shape,
                             tool_settings.line_thickness,
-                        );
+                        )
+                        .into_iter()
+                        .filter(|(x, y)| self.pixel_is_selected(*x, *y))
+                        .collect::<Vec<_>>();
                         if !pixels.is_empty() {
                             self.project.begin_edit(&mut self.history);
                             for (x, y) in pixels {
@@ -1023,12 +1420,17 @@ impl PixelEditorApp {
                         }
                     }
                     Tool::Select => {
-                        self.selection = clipped_region_from_signed(
-                            start,
-                            position,
-                            self.project.width,
-                            self.project.height,
-                        );
+                        if self.selection_mode == SelectionMode::Freehand {
+                            let last = self.selection_path.last().copied().unwrap_or(start);
+                            let mut points = Vec::new();
+                            for_each_line_point(last, position, |x, y| {
+                                points.push((x as isize, y as isize));
+                            });
+                            self.selection_path.extend(points.into_iter().skip(1));
+                        }
+                        self.set_selection_from_drag(start, position);
+                        self.selection_before_drag = None;
+                        self.selection_path.clear();
                     }
                     _ => {}
                 }
