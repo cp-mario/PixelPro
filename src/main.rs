@@ -19,6 +19,8 @@ mod selection;
 #[cfg(target_arch = "wasm32")]
 use browser_files::{BrowserFile, BrowserFileAction};
 use selection::{SelectionMask, SelectionMode, SelectionOperation};
+#[cfg(not(target_arch = "wasm32"))]
+use resvg::{tiny_skia, usvg};
 
 const MAX_CANVAS_ZOOM: f32 = 256.0;
 const MIN_CANVAS_ZOOM: f32 = 0.1;
@@ -4648,57 +4650,46 @@ mod timeline_control_tests {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn pixelpro_native_icon() -> egui::IconData {
-    let size = 64_u32;
-    let mut rgba = vec![0_u8; (size * size * 4) as usize];
-    for y in 0..size {
-        for x in 0..size {
-            let corner_x = if x < 12 {
-                Some(11 - x)
-            } else if x >= 52 {
-                Some(x - 52)
-            } else {
-                None
-            };
-            let corner_y = if y < 12 {
-                Some(11 - y)
-            } else if y >= 52 {
-                Some(y - 52)
-            } else {
-                None
-            };
-            if let (Some(dx), Some(dy)) = (corner_x, corner_y) {
-                if dx * dx + dy * dy > 121 {
-                    continue;
-                }
-            }
-            let color = if (15..28).contains(&x) && (15..28).contains(&y) {
-                [139, 158, 242, 255]
-            } else if (31..44).contains(&x) && (15..28).contains(&y) {
-                [89, 214, 210, 255]
-            } else if (15..28).contains(&x) && (31..44).contains(&y) {
-                [181, 138, 242, 255]
-            } else if (31..44).contains(&x) && (31..44).contains(&y) {
-                [242, 244, 255, 255]
-            } else if (47..51).contains(&x) && (31..44).contains(&y) {
-                [89, 97, 123, 255]
-            } else {
-                [25, 27, 37, 255]
-            };
-            let offset = ((y * size + x) * 4) as usize;
-            rgba[offset..offset + 4].copy_from_slice(&color);
-        }
-    }
-    egui::IconData {
-        rgba,
-        width: size,
-        height: size,
-    }
-}
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
+    fn pixelpro_native_icon() -> egui::IconData {
+        let svg_data = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/icons/icon.svg"
+        ));
+        let tree = usvg::Tree::from_data(
+            svg_data,
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        )
+        .expect("Error al parsear el SVG del icono");
+
+        let size = 64;
+        let mut pixmap = tiny_skia::Pixmap::new(size, size).unwrap();
+        let svg_size = tree.size();
+        let transform = tiny_skia::Transform::from_scale(
+            size as f32 / svg_size.width(),
+            size as f32 / svg_size.height(),
+        );
+        resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+        let rgba: Vec<u8> = pixmap
+            .pixels()
+            .iter()
+            .flat_map(|p| {
+                let c = p.demultiply();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            })
+            .collect();
+
+        egui::IconData {
+            rgba,
+            width: size,
+            height: size,
+        }
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PixelPro · Editor de pixel art")
