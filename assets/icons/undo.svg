@@ -1,3 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <path d="M9 7 4 11l5 4v-3h5a5 5 0 0 1 5 5" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24" viewBox="0 0 24 24">
+  <title>redo.svg</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M19.362 15.941 C19.362 13.179 17.892 11.941 15.131 11.941 L9.638 11.941 L9.638 15.941 L4.638 11.941 L9.638 8.059 L9.638 11.941" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
 </svg>
