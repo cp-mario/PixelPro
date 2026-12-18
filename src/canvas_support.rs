@@ -90,7 +90,7 @@ impl PixelEditorApp {
         }
         self.checkerboard_texture
             .as_ref()
-            .expect("el damero se acaba de crear")
+            .expect("the checkerboard was just created")
     }
 
     fn canvas_color_image(&self, region: Region) -> egui::ColorImage {
@@ -144,29 +144,29 @@ impl PixelEditorApp {
         }
         self.canvas_texture
             .as_ref()
-            .expect("la textura se acaba de crear")
+            .expect("the texture was just created")
     }
 
     fn settings_contents(ui: &mut egui::Ui, settings: &mut EditorSettings) -> bool {
         let previous_settings = settings.clone();
-        ui.label(egui::RichText::new("Personaliza tu espacio de trabajo").weak());
+        ui.label(egui::RichText::new("Customize your workspace").weak());
         ui.add_space(8.0);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("Lienzo y transparencia");
+            ui.heading("Canvas and transparency");
             app_checkbox(
                 ui,
                 &mut settings.checkerboard_enabled,
-                "Mostrar tablero de transparencia",
+                "Show transparency checkerboard",
             );
             ui.add_enabled_ui(settings.checkerboard_enabled, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Color claro");
+                    ui.label("Light color");
                     pixelpro_color_picker::color_picker(
                         ui,
                         "settings_checker_light",
                         &mut settings.checker_light,
                     );
-                    ui.label("Color oscuro");
+                    ui.label("Dark color");
                     pixelpro_color_picker::color_picker(
                         ui,
                         "settings_checker_dark",
@@ -175,11 +175,11 @@ impl PixelEditorApp {
                 });
                 ui.add(
                     egui::Slider::new(&mut settings.checker_size, 1..=16)
-                        .text("Tamaño de cuadros (px)"),
+                        .text("Checker size (px)"),
                 );
             });
             ui.horizontal(|ui| {
-                ui.label("Fondo del área de trabajo");
+                ui.label("Workspace background");
                 pixelpro_color_picker::color_picker(
                     ui,
                     "settings_workspace_background",
@@ -188,19 +188,19 @@ impl PixelEditorApp {
             });
 
             ui.separator();
-            ui.heading("Cuadrícula de píxeles");
+            ui.heading("Pixel grid");
             app_checkbox(
                 ui,
                 &mut settings.pixel_grid_enabled,
-                "Mostrar cuadrícula en el lienzo",
+                "Show grid on the canvas",
             );
             ui.add_enabled_ui(settings.pixel_grid_enabled, |ui| {
                 ui.add(
                     egui::Slider::new(&mut settings.pixel_grid_min_zoom, 2.0..=20.0)
-                        .text("Mostrar desde el zoom"),
+                        .text("Show from zoom"),
                 );
                 ui.horizontal(|ui| {
-                    ui.label("Color de líneas");
+                    ui.label("Line color");
                     pixelpro_color_picker::color_picker(
                         ui,
                         "settings_pixel_grid",
@@ -208,19 +208,19 @@ impl PixelEditorApp {
                     );
                 });
             });
-            app_checkbox(ui, &mut settings.show_tile_grid, "Mostrar guías de tile");
+            app_checkbox(ui, &mut settings.show_tile_grid, "Show tile guides");
             ui.add_enabled_ui(settings.show_tile_grid, |ui| {
-                ui.add(egui::Slider::new(&mut settings.tile_size, 1..=64).text("Tamaño de tile"));
+                ui.add(egui::Slider::new(&mut settings.tile_size, 1..=64).text("Tile size"));
             });
 
             ui.separator();
-            ui.heading("Animación");
-            if app_checkbox(ui, &mut settings.onion_skin, "Activar onion skin").changed() {
+            ui.heading("Animation");
+            if app_checkbox(ui, &mut settings.onion_skin, "Enable onion skin").changed() {
                 settings.onion_settings_changed = true;
             }
             ui.add_enabled_ui(settings.onion_skin, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Color de fotograma anterior");
+                    ui.label("Previous frame color");
                     if pixelpro_color_picker::color_picker(
                         ui,
                         "settings_onion_color",
@@ -230,7 +230,7 @@ impl PixelEditorApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Color de fotograma siguiente");
+                    ui.label("Next frame color");
                     if pixelpro_color_picker::color_picker(
                         ui,
                         "settings_onion_next_color",
@@ -240,7 +240,7 @@ impl PixelEditorApp {
                     }
                 });
                 if ui
-                    .add(egui::Slider::new(&mut settings.onion_opacity, 0..=255).text("Opacidad"))
+                    .add(egui::Slider::new(&mut settings.onion_opacity, 0..=255).text("Opacity"))
                     .changed()
                 {
                     settings.onion_settings_changed = true;
@@ -248,19 +248,19 @@ impl PixelEditorApp {
             });
             ui.add(
                 egui::Slider::new(&mut settings.playback_speed, 0.25..=4.0)
-                    .text("Velocidad de reproducción")
+                    .text("Playback speed")
                     .suffix("x"),
             );
 
             ui.separator();
-            ui.heading("Herramientas");
+            ui.heading("Tools");
             app_checkbox(
                 ui,
                 &mut settings.remember_tool_settings_per_document,
-                "Conservar ajustes de herramienta por lienzo durante la sesión",
+                "Keep tool settings per canvas for the session",
             );
             ui.horizontal(|ui| {
-                ui.label("Ctrl + rueda cambia el tamaño en");
+                ui.label("Ctrl + wheel changes the size of");
                 egui::ComboBox::from_id_salt("brush-wheel-target")
                     .selected_text(settings.brush_wheel_target.label())
                     .show_ui(ui, |ui| {
@@ -283,9 +283,9 @@ impl PixelEditorApp {
             });
 
             ui.separator();
-            ui.heading("Interfaz");
+            ui.heading("Interface");
             let scale_response = ui.add(
-                egui::Slider::new(&mut settings.ui_scale, 0.75..=1.5).text("Escala de interfaz"),
+                egui::Slider::new(&mut settings.ui_scale, 0.75..=1.5).text("Interface scale"),
             );
             let enter_pressed = ui.input(|input| input.key_pressed(egui::Key::Enter));
             if ui_scale_commit_triggered(
@@ -299,11 +299,11 @@ impl PixelEditorApp {
             app_checkbox(
                 ui,
                 &mut settings.crosshair_cursor,
-                "Usar cursor en cruz sobre el lienzo",
+                "Use crosshair cursor over the canvas",
             );
 
             ui.separator();
-            if ui.button("Restaurar ajustes predeterminados").clicked() {
+            if ui.button("Restore default settings").clicked() {
                 restore_all_settings(settings);
             }
         });
@@ -317,7 +317,7 @@ impl PixelEditorApp {
 
         let mut is_open = true;
         let settings = Arc::clone(&self.settings);
-        egui::Window::new("Ajustes de PixelPro")
+        egui::Window::new("PixelPro settings")
             .id(egui::Id::new("settings-window"))
             .open(&mut is_open)
             .default_pos(ctx.available_rect().center() - Vec2::new(280.0, 310.0))
@@ -327,7 +327,7 @@ impl PixelEditorApp {
             .resizable(true)
             .collapsible(false)
             .show(ctx, |ui| {
-                let mut settings = settings.lock().expect("estado de ajustes bloqueado");
+                let mut settings = settings.lock().expect("settings state is locked");
                 let changed = Self::settings_contents(ui, &mut settings);
                 ctx.set_zoom_factor(settings.applied_ui_scale);
                 if changed {
@@ -336,7 +336,7 @@ impl PixelEditorApp {
             });
         self.settings
             .lock()
-            .expect("estado de ajustes bloqueado")
+            .expect("settings state is locked")
             .show_settings = is_open;
     }
 }

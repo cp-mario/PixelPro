@@ -38,12 +38,12 @@ pub(super) fn save_project_to_bytes(project: &PixelProject) -> Result<Vec<u8>, S
 
 pub(super) fn load_project_from_bytes(bytes: &[u8]) -> Result<PixelProject, String> {
     if bytes.len() < MAGIC.len() + 2 || &bytes[..MAGIC.len()] != MAGIC {
-        return Err("El archivo no es un proyecto binario .ppr válido.".to_owned());
+        return Err("The file is not a valid .ppr binary project.".to_owned());
     }
     let version = u16::from_le_bytes([bytes[8], bytes[9]]);
     if !LEGACY_VERSIONS.contains(&version) && version != VERSION {
         return Err(format!(
-            "La versión del proyecto .ppr ({version}) no es compatible."
+            "The .ppr project version ({version}) is not supported."
         ));
     }
 
@@ -52,17 +52,17 @@ pub(super) fn load_project_from_bytes(bytes: &[u8]) -> Result<PixelProject, Stri
     decoder
         .take(MAX_PROJECT_DATA_SIZE + 1)
         .read_to_end(&mut decompressed)
-        .map_err(|error| format!("El contenido comprimido del proyecto no es válido: {error}"))?;
+        .map_err(|error| format!("The compressed project content is not valid: {error}"))?;
     if decompressed.len() as u64 > MAX_PROJECT_DATA_SIZE {
         return Err(
-            "El contenido descomprimido del proyecto supera el límite permitido.".to_owned(),
+            "The decompressed project content exceeds the allowed limit.".to_owned(),
         );
     }
 
     let mut reader = ProjectReader::new(&decompressed);
     let project = read_project(&mut reader, version)?;
     if reader.remaining() != 0 {
-        return Err("El proyecto contiene datos binarios sobrantes o corruptos.".to_owned());
+        return Err("The project contains leftover or corrupt binary data.".to_owned());
     }
     project.validate()?;
     Ok(project)
@@ -70,8 +70,8 @@ pub(super) fn load_project_from_bytes(bytes: &[u8]) -> Result<PixelProject, Stri
 
 fn write_project(writer: &mut impl Write, project: &PixelProject) -> Result<(), String> {
     write_string(writer, &project.name)?;
-    write_u32(writer, to_u32(project.width, "ancho")?)?;
-    write_u32(writer, to_u32(project.height, "alto")?)?;
+    write_u32(writer, to_u32(project.width, "width")?)?;
+    write_u32(writer, to_u32(project.height, "height")?)?;
     write_f64(writer, project.fps)?;
     write_f64(writer, project.frame_duration_ms)?;
     write_u8(
@@ -81,8 +81,8 @@ fn write_project(writer: &mut impl Write, project: &PixelProject) -> Result<(), 
             PlaybackSpeedMode::Milliseconds => 1,
         },
     )?;
-    write_u32(writer, to_u32(project.current_frame, "fotograma actual")?)?;
-    write_u32(writer, to_u32(project.current_layer, "capa actual")?)?;
+    write_u32(writer, to_u32(project.current_frame, "current frame")?)?;
+    write_u32(writer, to_u32(project.current_layer, "current layer")?)?;
 
     write_count(writer, project.layers.len())?;
     for layer in &project.layers {
@@ -91,7 +91,7 @@ fn write_project(writer: &mut impl Write, project: &PixelProject) -> Result<(), 
         write_u8(writer, layer.opacity)?;
         write_count(writer, layer.opacity_keyframes.len())?;
         for keyframe in &layer.opacity_keyframes {
-            write_u32(writer, to_u32(keyframe.frame_index, "fotograma clave")?)?;
+            write_u32(writer, to_u32(keyframe.frame_index, "keyframe")?)?;
             write_u8(writer, keyframe.opacity)?;
         }
         write_count(writer, layer.effects.len())?;
@@ -137,8 +137,8 @@ fn write_project(writer: &mut impl Write, project: &PixelProject) -> Result<(), 
     write_count(writer, project.tiles.len())?;
     for tile in &project.tiles {
         write_string(writer, &tile.name)?;
-        write_u32(writer, to_u32(tile.image.width, "ancho de tile")?)?;
-        write_u32(writer, to_u32(tile.image.height, "alto de tile")?)?;
+        write_u32(writer, to_u32(tile.image.width, "tile width")?)?;
+        write_u32(writer, to_u32(tile.image.height, "tile height")?)?;
         write_sparse_pixels(writer, &tile.image.pixels)?;
     }
 
@@ -146,7 +146,7 @@ fn write_project(writer: &mut impl Write, project: &PixelProject) -> Result<(), 
     for cue in &project.audio_cues {
         write_string(writer, &cue.name)?;
         write_string(writer, &cue.path)?;
-        write_u32(writer, to_u32(cue.start_frame, "fotograma de audio")?)?;
+        write_u32(writer, to_u32(cue.start_frame, "audio frame")?)?;
         write_u8(writer, u8::from(cue.enabled))?;
         write_length(writer, cue.audio_data.len())?;
         writer
@@ -178,7 +178,7 @@ fn validate_pixel_storage(project: &PixelProject) -> Result<(), String> {
 
 fn ensure_pixel_storage_limit(pixel_count: usize) -> Result<(), String> {
     if pixel_count > MAX_PROJECT_PIXEL_STORAGE {
-        return Err("El proyecto supera el límite de almacenamiento de píxeles.".to_owned());
+        return Err("The project exceeds the pixel storage limit.".to_owned());
     }
     Ok(())
 }
@@ -193,7 +193,7 @@ fn read_project(reader: &mut ProjectReader<'_>, version: u16) -> Result<PixelPro
         let playback_speed_mode = match reader.read_u8()? {
             0 => PlaybackSpeedMode::FramesPerSecond,
             1 => PlaybackSpeedMode::Milliseconds,
-            _ => return Err("El proyecto contiene una unidad de velocidad no válida.".to_owned()),
+            _ => return Err("The project contains an invalid speed unit.".to_owned()),
         };
         (fps, frame_duration_ms, playback_speed_mode)
     } else {
@@ -204,7 +204,7 @@ fn read_project(reader: &mut ProjectReader<'_>, version: u16) -> Result<PixelPro
                 0 => PlaybackSpeedMode::FramesPerSecond,
                 1 => PlaybackSpeedMode::Milliseconds,
                 _ => {
-                    return Err("El proyecto contiene una unidad de velocidad no válida.".to_owned())
+                    return Err("The project contains an invalid speed unit.".to_owned())
                 }
             };
             (frame_duration_ms, playback_speed_mode)
@@ -221,7 +221,7 @@ fn read_project(reader: &mut ProjectReader<'_>, version: u16) -> Result<PixelPro
 
     let layer_count = reader.read_count(14)?;
     if layer_count == 0 {
-        return Err("El proyecto debe contener al menos una capa.".to_owned());
+        return Err("The project must contain at least one layer.".to_owned());
     }
     let mut layers = Vec::with_capacity(layer_count);
     for _ in 0..layer_count {
@@ -246,7 +246,7 @@ fn read_project(reader: &mut ProjectReader<'_>, version: u16) -> Result<PixelPro
                 3 => LayerEffect::Brightness(reader.read_i16()?),
                 4 => LayerEffect::Contrast(reader.read_i16()?),
                 5 => LayerEffect::Posterize(reader.read_u8()?),
-                _ => return Err("El proyecto contiene un efecto desconocido.".to_owned()),
+                _ => return Err("The project contains an unknown effect.".to_owned()),
             });
         }
         layers.push(Layer {
@@ -269,11 +269,11 @@ fn read_project(reader: &mut ProjectReader<'_>, version: u16) -> Result<PixelPro
     .ok_or_else(invalid_count)?;
     let frame_count = reader.read_count(frame_minimum)?;
     if frame_count == 0 {
-        return Err("El proyecto debe contener al menos un fotograma.".to_owned());
+        return Err("The project must contain at least one frame.".to_owned());
     }
     let pixel_count = width
         .checked_mul(height)
-        .ok_or_else(|| "Las dimensiones del lienzo no son válidas.".to_owned())?;
+        .ok_or_else(|| "The canvas dimensions are not valid.".to_owned())?;
     let cel_pixel_storage = frame_count
         .checked_mul(layer_count)
         .and_then(|count| count.checked_mul(pixel_count))
@@ -286,7 +286,7 @@ fn read_project(reader: &mut ProjectReader<'_>, version: u16) -> Result<PixelPro
                 0 => None,
                 1 => Some(reader.read_u32()?),
                 _ => {
-                    return Err("El proyecto contiene un enlace de fotograma no válido.".to_owned())
+                    return Err("The project contains an invalid frame link.".to_owned())
                 }
             }
         } else {
@@ -328,7 +328,7 @@ fn read_project(reader: &mut ProjectReader<'_>, version: u16) -> Result<PixelPro
         let tile_height = reader.read_dimension()?;
         let tile_pixel_count = tile_width
             .checked_mul(tile_height)
-            .ok_or_else(|| "Las dimensiones del tile no son válidas.".to_owned())?;
+            .ok_or_else(|| "The tile dimensions are not valid.".to_owned())?;
         total_pixel_storage = total_pixel_storage
             .checked_add(tile_pixel_count)
             .ok_or_else(invalid_count)?;
@@ -383,7 +383,7 @@ fn write_sparse_pixels(writer: &mut impl Write, pixels: &[Rgba]) -> Result<(), S
         .enumerate()
         .filter(|(index, pixel)| pixel.0[3] != 0 && (*index == 0 || pixels[*index - 1].0[3] == 0))
         .count();
-    write_u32(writer, to_u32(run_count, "cantidad de secuencias")?)?;
+    write_u32(writer, to_u32(run_count, "run count")?)?;
 
     let mut index = 0;
     while index < pixels.len() {
@@ -395,8 +395,8 @@ fn write_sparse_pixels(writer: &mut impl Write, pixels: &[Rgba]) -> Result<(), S
         while index < pixels.len() && pixels[index].0[3] != 0 {
             index += 1;
         }
-        write_u32(writer, to_u32(start, "posición de pixel")?)?;
-        write_u32(writer, to_u32(index - start, "longitud de secuencia")?)?;
+        write_u32(writer, to_u32(start, "pixel position")?)?;
+        write_u32(writer, to_u32(index - start, "run length")?)?;
         for pixel in &pixels[start..index] {
             writer
                 .write_all(&pixel.0)
@@ -412,7 +412,7 @@ fn write_sparse_pixel_data(writer: &mut impl Write, pixels: &PixelData) -> Resul
         .enumerate()
         .filter(|(index, pixel)| pixel.0[3] != 0 && (*index == 0 || pixels[*index - 1].0[3] == 0))
         .count();
-    write_u32(writer, to_u32(run_count, "cantidad de secuencias")?)?;
+    write_u32(writer, to_u32(run_count, "run count")?)?;
 
     let mut index = 0;
     while index < pixels.len() {
@@ -424,8 +424,8 @@ fn write_sparse_pixel_data(writer: &mut impl Write, pixels: &PixelData) -> Resul
         while index < pixels.len() && pixels[index].0[3] != 0 {
             index += 1;
         }
-        write_u32(writer, to_u32(start, "posición de pixel")?)?;
-        write_u32(writer, to_u32(index - start, "longitud de secuencia")?)?;
+        write_u32(writer, to_u32(start, "pixel position")?)?;
+        write_u32(writer, to_u32(index - start, "run length")?)?;
         let mut write_result = Ok(());
         pixels.for_each_chunk_in_range(start..index, |chunk| {
             if write_result.is_ok() {
@@ -453,11 +453,11 @@ fn write_count(writer: &mut impl Write, count: usize) -> Result<(), String> {
     if count > MAX_COLLECTION_ITEMS {
         return Err(invalid_count());
     }
-    write_u32(writer, to_u32(count, "cantidad de elementos")?)
+    write_u32(writer, to_u32(count, "item count")?)
 }
 
 fn write_length(writer: &mut impl Write, length: usize) -> Result<(), String> {
-    write_u32(writer, to_u32(length, "longitud de datos")?)
+    write_u32(writer, to_u32(length, "data length")?)
 }
 
 fn write_u8(writer: &mut impl Write, value: u8) -> Result<(), String> {
@@ -479,11 +479,11 @@ fn write_f64(writer: &mut impl Write, value: f64) -> Result<(), String> {
 }
 
 fn to_u32(value: usize, description: &str) -> Result<u32, String> {
-    u32::try_from(value).map_err(|_| format!("El {description} supera el tamaño permitido."))
+    u32::try_from(value).map_err(|_| format!("{description} exceeds the allowed size."))
 }
 
 fn invalid_count() -> String {
-    "El proyecto contiene una cantidad de elementos no válida.".to_owned()
+    "The project contains an invalid number of items.".to_owned()
 }
 
 struct SizeLimitedWriter<W> {
@@ -496,10 +496,10 @@ impl<W: Write> Write for SizeLimitedWriter<W> {
         let next_size = self
             .written
             .checked_add(buffer.len() as u64)
-            .ok_or_else(|| io::Error::other("El proyecto supera el límite de tamaño."))?;
+            .ok_or_else(|| io::Error::other("The project exceeds the size limit."))?;
         if next_size > MAX_PROJECT_DATA_SIZE {
             return Err(io::Error::other(
-                "El proyecto supera el límite de tamaño descomprimido.",
+                "The project exceeds the decompressed size limit.",
             ));
         }
         let written = self.inner.write(buffer)?;
@@ -531,7 +531,7 @@ impl<'a> ProjectReader<'a> {
         let bytes = self
             .bytes
             .get(self.offset..end)
-            .ok_or_else(|| "El proyecto está truncado o corrupto.".to_owned())?;
+            .ok_or_else(|| "The project is truncated or corrupt.".to_owned())?;
         self.offset = end;
         Ok(bytes)
     }
@@ -566,7 +566,7 @@ impl<'a> ProjectReader<'a> {
     fn read_dimension(&mut self) -> Result<usize, String> {
         let dimension = self.read_u32()? as usize;
         if dimension == 0 || dimension > MAX_DIMENSION {
-            return Err("Las dimensiones del proyecto no son válidas.".to_owned());
+            return Err("The project dimensions are not valid.".to_owned());
         }
         Ok(dimension)
     }
@@ -575,20 +575,20 @@ impl<'a> ProjectReader<'a> {
         match self.read_u8()? {
             0 => Ok(false),
             1 => Ok(true),
-            _ => Err("El proyecto contiene un valor booleano no válido.".to_owned()),
+            _ => Err("The project contains an invalid boolean value.".to_owned()),
         }
     }
 
     fn read_string(&mut self) -> Result<String, String> {
         let length = self.read_length()?;
         String::from_utf8(self.read_bytes(length)?.to_vec())
-            .map_err(|error| format!("El proyecto contiene texto no válido: {error}"))
+            .map_err(|error| format!("The project contains invalid text: {error}"))
     }
 
     fn read_length(&mut self) -> Result<usize, String> {
         let length = self.read_u32()? as usize;
         if length > self.remaining() {
-            return Err("El proyecto está truncado o corrupto.".to_owned());
+            return Err("The project is truncated or corrupt.".to_owned());
         }
         Ok(length)
     }
@@ -605,7 +605,7 @@ impl<'a> ProjectReader<'a> {
             let length = self.read_u32()? as usize;
             let end = start.checked_add(length).ok_or_else(invalid_count)?;
             if length == 0 || start < previous_end || end > pixel_count {
-                return Err("El proyecto contiene una secuencia de píxeles no válida.".to_owned());
+                return Err("The project contains an invalid pixel run.".to_owned());
             }
             let encoded_pixels =
                 self.read_bytes(length.checked_mul(4).ok_or_else(invalid_count)?)?;
@@ -615,7 +615,7 @@ impl<'a> ProjectReader<'a> {
             {
                 if rgba[3] == 0 {
                     return Err(
-                        "El archivo almacena píxeles transparentes innecesarios.".to_owned()
+                        "The file stores unnecessary transparent pixels.".to_owned()
                     );
                 }
                 *pixel = Rgba(*rgba);

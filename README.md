@@ -1,37 +1,37 @@
 # PixelPro
 
-Editor de pixel art en Rust y egui. El workspace separa el modelo y las operaciones de edición, los formatos de archivo, los componentes reutilizables de egui y los ejecutables de escritorio y web.
+Pixel art editor written in Rust and egui. The workspace separates the model and editing operations, the file formats, the reusable egui components, and the desktop and web executables.
 
-## Ejecutar
+## Run
 
 ```powershell
 cargo run
 ```
 
-`.ppr` se guarda en formato binario comprimido: contiene capas, fotogramas, efectos, tiles y audio incrustado; omite los píxeles transparentes y codifica los visibles en secuencias dispersas. En escritorio, los diálogos nativos permiten abrir y guardar proyectos `.ppr`, importar PNG, añadir pistas WAV y exportar PNG, GIF o spritesheets. En web, la selección abre directamente el selector de archivos del navegador y las exportaciones se descargan con nombres predeterminados; la importación y reproducción de WAV siguen siendo exclusivas de escritorio.
+`.ppr` is saved as a compressed binary format: it contains layers, frames, effects, tiles, and embedded audio; it skips transparent pixels and encodes the visible ones as sparse runs. On desktop, native dialogs let you open and save `.ppr` projects, import PNG files, add WAV cues, and export PNG, GIF, or spritesheets. On the web, picking a file opens the browser file picker directly and exports download with default names; WAV import and playback remain desktop-only.
 
 ## WebAssembly
 
-Instala el target con `rustup target add wasm32-unknown-unknown` y Trunk, y ejecuta `trunk serve`. Trunk usa `index.html` para compilar y servir la aplicación web.
+Install the target with `rustup target add wasm32-unknown-unknown` and Trunk, then run `trunk serve`. Trunk uses `index.html` to build and serve the web app.
 
-## Funciones
+## Features
 
-- Herramientas de lápiz, borrador, relleno contiguo, cuentagotas, línea, rectángulos, elipse, círculo relleno y selección rectangular.
-- Portapapeles de selección, corte/pegado, volteo horizontal/vertical y rotación de regiones.
-- Filtros de invertir, escala de grises y sepia, con aplicación a la selección o al lienzo.
-- Capas con nombre, visibilidad, opacidad animada con interpolación y reordenamiento; fotogramas con duración, FPS, reproducción y onion-skin.
-- Efectos no destructivos por capa: invertir, escala de grises, sepia, brillo, contraste y posterización.
-- Pistas WAV asociadas a fotogramas, con audio incrustado en los proyectos y reproducción durante la animación en Windows.
-- Tiles creados desde una selección y guías de rejilla configurables.
-- Historial de deshacer/rehacer y persistencia de capas, efectos, animación, audio y tiles.
+- Pencil, eraser, flood fill, color picker, line, rectangles, ellipse, filled circle, and rectangular selection tools.
+- Selection clipboard, cut/copy/paste, horizontal/vertical flip, and region rotation.
+- Invert, grayscale, and sepia filters, applied to the selection or the whole canvas.
+- Named layers with visibility, interpolated animated opacity, and reordering; frames with duration, FPS, playback, and onion-skinning.
+- Non-destructive per-layer effects: invert, grayscale, sepia, brightness, contrast, and posterization.
+- WAV cues linked to frames, with audio embedded in projects and played during animation on Windows.
+- Tiles created from a selection and configurable grid guides.
+- Undo/redo history and persistence of layers, effects, animation, audio, and tiles.
 
-Atajos: `B` lápiz, `E` borrador, `G` relleno, `I` cuentagotas, `L` línea, `R` rectángulo, `M` selección, `Ctrl+C/X/V` copiar/cortar/pegar, `Ctrl+A` seleccionar todo, `Supr` borrar, `Espacio` reproducir, `Ctrl+S` guardar, `Ctrl+Z` deshacer y `Ctrl+Y` rehacer.
+Shortcuts: `B` pencil, `E` eraser, `G` fill, `I` color picker, `L` line, `R` rectangle, `M` selection, `Ctrl+C/X/V` copy/cut/paste, `Ctrl+A` select all, `Del` clear, `Space` play, `Ctrl+S` save, `Ctrl+Z` undo, and `Ctrl+Y` redo.
 
 ## Crates
 
-- `pixelpro-core`: modelo de proyecto, capas/fotogramas, animación de opacidad, efectos, historial, dibujo, selección, filtros y tiles.
-- `pixelpro-formats`: proyectos binarios `.ppr`, importación PNG, exportación PNG, GIF animado y spritesheets.
-- `pixelpro-ui`: componentes reutilizables de egui (selector de herramientas, paleta y encabezados).
-- `pixelpro`: aplicación de escritorio/web y composición de paneles.
+- `pixelpro-core`: project model, layers/frames, opacity animation, effects, history, drawing, selection, filters, and tiles.
+- `pixelpro-formats`: `.ppr` binary projects, PNG import, PNG export, animated GIF, and spritesheets.
+- `pixelpro-ui`: reusable egui components (tool selector, palette, and headers).
+- `pixelpro`: desktop/web app and panel composition.
 
-Las pistas WAV no mezclan varios sonidos y solo se reproducen en Windows. Estas funciones amplían el editor, pero no representan paridad completa con Pixelorama ni incluyen todos sus formatos, herramientas y efectos.
+WAV cues do not mix several sounds and play only on Windows. These features extend the editor, but they do not represent full parity with Pixelorama and do not include all of its formats, tools, and effects.

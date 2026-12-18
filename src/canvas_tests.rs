@@ -58,7 +58,7 @@ fn freehand_selection_is_applied_when_pointer_is_released() {
     let selection = app
         .selection
         .as_ref()
-        .expect("el lazo debe aplicarse al soltar");
+        .expect("the lasso must be applied on release");
     assert!(selection.contains(37, 37));
     assert!(!selection.contains(47, 37));
     assert!(app.selection_path.is_empty());
@@ -187,7 +187,7 @@ fn ctrl_v_starts_a_preview_after_reading_the_keyboard_event() {
     let preview = app
         .paste_preview
         .as_ref()
-        .expect("Ctrl+V crea la previsualización");
+        .expect("Ctrl+V creates the paste preview");
     assert_eq!((preview.width, preview.height), (1.0, 1.0));
     assert!(Arc::ptr_eq(
         &app.clipboard.as_ref().unwrap(),
@@ -222,7 +222,7 @@ fn copying_a_selection_clears_the_active_selection() {
     app.copy_selection(false);
 
     assert!(app.selection.is_none());
-    assert_eq!(app.status, "Selección copiada");
+    assert_eq!(app.status, "Selection copied");
 }
 
 #[test]
@@ -557,7 +557,7 @@ fn switching_drawings_restores_canvas_history_and_dirty_state() {
     app.open_document_tab(
         PixelProject::new(16, 8).unwrap(),
         String::new(),
-        "Nuevo dibujo".to_owned(),
+        "New drawing".to_owned(),
     );
     assert_eq!((app.project.width, app.project.height), (16, 8));
     assert_eq!(app.project.pixel(2, 3), Rgba::TRANSPARENT);
@@ -579,15 +579,15 @@ fn switching_drawings_restores_canvas_history_and_dirty_state() {
 #[test]
 fn renaming_a_layer_updates_its_name_and_can_be_undone() {
     let mut app = PixelEditorApp::default();
-    app.start_rename(RenameTarget::Layer(0), "Capa 1");
-    app.rename_buffer = "  Fondo  ".to_owned();
+    app.start_rename(RenameTarget::Layer(0), "Layer 1");
+    app.rename_buffer = "  Background  ".to_owned();
 
     app.finish_rename(false);
 
-    assert_eq!(app.project.layers[0].name, "Fondo");
+    assert_eq!(app.project.layers[0].name, "Background");
     assert!(app.dirty);
     assert!(app.project.undo(&mut app.history));
-    assert_eq!(app.project.layers[0].name, "Capa 1");
+    assert_eq!(app.project.layers[0].name, "Layer 1");
 }
 
 #[test]
@@ -596,14 +596,14 @@ fn renaming_an_inactive_document_marks_that_tab_dirty() {
     app.open_document_tab(
         PixelProject::new(16, 8).unwrap(),
         String::new(),
-        "Nuevo dibujo".to_owned(),
+        "New drawing".to_owned(),
     );
-    app.start_rename(RenameTarget::Document(0), "Sin título");
-    app.rename_buffer = "Dibujo principal".to_owned();
+    app.start_rename(RenameTarget::Document(0), "Untitled");
+    app.rename_buffer = "Main drawing".to_owned();
 
     app.finish_rename(false);
 
-    assert_eq!(app.documents[0].project.name, "Dibujo principal");
+    assert_eq!(app.documents[0].project.name, "Main drawing");
     assert!(app.documents[0].dirty);
     assert!(!app.dirty);
 }
@@ -616,7 +616,7 @@ fn switching_drawings_preserves_each_canvas_zoom() {
     app.open_document_tab(
         PixelProject::new(16, 8).unwrap(),
         String::new(),
-        "Nuevo dibujo".to_owned(),
+        "New drawing".to_owned(),
     );
     app.documents[1].view_initialized = true;
     app.zoom = 3.5;
@@ -742,7 +742,7 @@ fn closing_an_unsaved_document_requests_confirmation() {
     app.open_document_tab(
         PixelProject::new(16, 8).unwrap(),
         String::new(),
-        "Nuevo dibujo".to_owned(),
+        "New drawing".to_owned(),
     );
 
     app.request_close_document(0);
@@ -756,6 +756,54 @@ fn closing_an_unsaved_document_requests_confirmation() {
 
     assert_eq!(app.pending_close_document, Some(1));
     assert_eq!(app.documents.len(), 2);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn window_resize_handles_do_not_block_clicks_inside_the_window() {
+    let context = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let center = screen.center();
+    let target_rect = Rect::from_center_size(center, Vec2::splat(80.0));
+    let corner = Pos2::new(screen.left() + 2.0, screen.top() + 2.0);
+    let target_hit = std::cell::Cell::new(None);
+    let resize_hit = std::cell::Cell::new(None);
+    let run_frame = |events: Vec<egui::Event>| {
+        let _ = context.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let target = ui.interact(
+                        target_rect,
+                        egui::Id::new("click-target"),
+                        egui::Sense::click_and_drag(),
+                    );
+                    target_hit.set(Some(target.is_pointer_button_down_on()));
+                    resize_hit.set(Some(native_window_resize_handles(ui, ctx).is_some()));
+                });
+            },
+        );
+    };
+    let press = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    run_frame(vec![]);
+    run_frame(vec![egui::Event::PointerMoved(center)]);
+    run_frame(vec![press(center, true)]);
+    assert_eq!(target_hit.get(), Some(true));
+    assert_eq!(resize_hit.get(), Some(false));
+    run_frame(vec![press(center, false)]);
+    run_frame(vec![egui::Event::PointerMoved(corner)]);
+    run_frame(vec![press(corner, true)]);
+    assert_eq!(resize_hit.get(), Some(true));
+    assert_eq!(target_hit.get(), Some(false));
 }
 
 #[test]
@@ -782,7 +830,7 @@ fn closing_the_app_detects_unsaved_changes_in_inactive_tabs() {
     app.open_document_tab(
         PixelProject::new(16, 8).unwrap(),
         String::new(),
-        "Nuevo dibujo".to_owned(),
+        "New drawing".to_owned(),
     );
     assert!(!app.dirty);
 
@@ -1043,11 +1091,11 @@ fn settings_window_blocks_canvas_wheel_hit_test() {
                     let (_, response) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
                     canvas_contains_pointer = response.contains_pointer();
                 });
-                egui::Window::new("Ajustes")
+                egui::Window::new("Settings")
                     .fixed_pos(Pos2::new(25.0, 25.0))
                     .fixed_size(Vec2::splat(180.0))
                     .show(ctx, |ui| {
-                        ui.label("Ajustes de PixelPro");
+                        ui.label("PixelPro settings");
                     });
             },
         );

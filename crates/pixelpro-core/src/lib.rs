@@ -19,19 +19,19 @@ impl PixelProject {
     pub fn new(width: usize, height: usize) -> Result<Self, String> {
         if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
             return Err(format!(
-                "El lienzo debe medir entre 1 y {MAX_DIMENSION} píxeles por lado."
+                "The canvas must be between 1 and {MAX_DIMENSION} pixels on each side."
             ));
         }
         let pixel_count = width * height;
         Ok(Self {
-            name: "Sin título".to_owned(),
+            name: "Untitled".to_owned(),
             width,
             height,
             fps: 12.0,
             frame_duration_ms: 1000.0 / 12.0,
             playback_speed_mode: PlaybackSpeedMode::FramesPerSecond,
             layers: vec![Layer {
-                name: "Capa 1".to_owned(),
+                name: "Layer 1".to_owned(),
                 visible: true,
                 opacity: 255,
                 opacity_keyframes: Vec::new(),
@@ -82,7 +82,7 @@ impl PixelProject {
     pub fn resize_canvas(&mut self, width: usize, height: usize) -> Result<(), String> {
         if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
             return Err(format!(
-                "El lienzo debe medir entre 1 y {MAX_DIMENSION} píxeles por lado."
+                "The canvas must be between 1 and {MAX_DIMENSION} pixels on each side."
             ));
         }
         if width == self.width && height == self.height {
@@ -117,27 +117,27 @@ impl PixelProject {
             || self.width > MAX_DIMENSION
             || self.height > MAX_DIMENSION
         {
-            return Err("Las dimensiones del proyecto no son válidas.".to_owned());
+            return Err("The project dimensions are not valid.".to_owned());
         }
         if self.layers.is_empty() || self.frames.is_empty() {
-            return Err("El proyecto debe contener al menos una capa y un fotograma.".to_owned());
+            return Err("The project must contain at least one layer and one frame.".to_owned());
         }
         if self.current_layer >= self.layers.len() || self.current_frame >= self.frames.len() {
-            return Err("La selección actual del proyecto no es válida.".to_owned());
+            return Err("The current project selection is not valid.".to_owned());
         }
         if !self.fps.is_finite()
             || self.fps <= 0.0
             || !self.frame_duration_ms.is_finite()
             || self.frame_duration_ms <= 0.0
         {
-            return Err("La velocidad de reproducción del proyecto no es válida.".to_owned());
+            return Err("The project playback speed is not valid.".to_owned());
         }
         let mut link_group_counts = HashMap::new();
         for group in self.frames.iter().filter_map(|frame| frame.link_group) {
             *link_group_counts.entry(group).or_insert(0usize) += 1;
         }
         if link_group_counts.values().any(|count| *count < 2) {
-            return Err("Un enlace de imagen debe incluir al menos dos fotogramas.".to_owned());
+            return Err("An image link must include at least two frames.".to_owned());
         }
         if self.layers.iter().any(|layer| {
             layer
@@ -150,7 +150,7 @@ impl PixelProject {
                     .any(|pair| pair[0].frame_index >= pair[1].frame_index)
         }) {
             return Err(
-                "Las claves de opacidad deben estar ordenadas y apuntar a fotogramas existentes."
+                "Opacity keyframes must be sorted and point to existing frames."
                     .to_owned(),
             );
         }
@@ -160,7 +160,7 @@ impl PixelProject {
             .any(|cue| cue.path.trim().is_empty() || cue.start_frame >= self.frames.len())
         {
             return Err(
-                "Una pista de audio tiene una ruta o un fotograma inicial no válido.".to_owned(),
+                "An audio cue has an invalid path or start frame.".to_owned(),
             );
         }
         if self.tiles.iter().any(|tile| {
@@ -170,7 +170,7 @@ impl PixelProject {
                 || tile.image.height > MAX_DIMENSION
                 || tile.image.width.checked_mul(tile.image.height) != Some(tile.image.pixels.len())
         }) {
-            return Err("Los datos de uno o más tiles no son válidos.".to_owned());
+            return Err("The data of one or more tiles is not valid.".to_owned());
         }
         let pixel_count = self.width * self.height;
         if self.frames.iter().any(|frame| {
@@ -178,7 +178,7 @@ impl PixelProject {
                 || frame.cels.iter().any(|cel| cel.pixels.len() != pixel_count)
         }) {
             return Err(
-                "Los datos de capas y fotogramas no coinciden con el tamaño del lienzo.".to_owned(),
+                "The layer and frame data do not match the canvas size.".to_owned(),
             );
         }
         Ok(())
@@ -877,11 +877,11 @@ impl PixelProject {
         while self
             .layers
             .iter()
-            .any(|layer| layer.name == format!("Capa {name_index}"))
+            .any(|layer| layer.name == format!("Layer {name_index}"))
         {
             name_index += 1;
         }
-        let name = format!("Capa {name_index}");
+        let name = format!("Layer {name_index}");
         self.layers.push(Layer {
             name,
             visible: true,
@@ -913,7 +913,7 @@ impl PixelProject {
             return false;
         }
 
-        let name_base = format!("{} copia", duplicate.name);
+        let name_base = format!("{} copy", duplicate.name);
         let mut name = name_base.clone();
         let mut suffix = 2;
         while self.layers.iter().any(|layer| layer.name == name) {
@@ -1566,7 +1566,7 @@ mod tests {
         project.add_layer(&mut history);
         project.set_pixel(0, 0, Rgba::new(0, 0, 255, 255));
         assert!(project.move_layer(0, 1));
-        assert_eq!(project.layers[1].name, "Capa 1");
+        assert_eq!(project.layers[1].name, "Layer 1");
         assert_eq!(project.current_layer, 0);
         assert_eq!(project.pixel_in(0, 1, 0, 0), red);
         assert_eq!(project.pixel_in(0, 0, 0, 0), Rgba::new(0, 0, 255, 255));
@@ -1589,9 +1589,9 @@ mod tests {
 
         assert!(project.move_layer(0, 2));
 
-        assert_eq!(project.layers[0].name, "Capa 2");
-        assert_eq!(project.layers[1].name, "Capa 3");
-        assert_eq!(project.layers[2].name, "Capa 1");
+        assert_eq!(project.layers[0].name, "Layer 2");
+        assert_eq!(project.layers[1].name, "Layer 3");
+        assert_eq!(project.layers[2].name, "Layer 1");
         assert_eq!(project.current_layer, 0);
         assert_eq!(project.pixel_in(0, 0, 0, 0), green);
         assert_eq!(project.pixel_in(0, 1, 0, 0), blue);
@@ -1618,7 +1618,7 @@ mod tests {
         assert!(project.duplicate_current_layer(&mut history));
 
         assert_eq!(project.current_layer, 1);
-        assert_eq!(project.layers[1].name, "Capa 1 copia");
+        assert_eq!(project.layers[1].name, "Layer 1 copy");
         assert!(!project.layers[1].visible);
         assert_eq!(project.layers[1].opacity, 128);
         assert_eq!(
@@ -1638,12 +1638,12 @@ mod tests {
         let mut project = PixelProject::new(1, 1).unwrap();
         let mut history = History::default();
         project.add_layer(&mut history);
-        project.layers[0].name = "Capa 2".to_owned();
-        project.layers[1].name = "Renombrada".to_owned();
+        project.layers[0].name = "Layer 2".to_owned();
+        project.layers[1].name = "Renamed".to_owned();
 
         project.add_layer(&mut history);
 
-        assert_eq!(project.layers[2].name, "Capa 1");
+        assert_eq!(project.layers[2].name, "Layer 1");
     }
 
     #[test]

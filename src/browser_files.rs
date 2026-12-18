@@ -69,7 +69,7 @@ impl PixelEditorApp {
         use eframe::wasm_bindgen::JsCast as _;
 
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
-            self.status = "No se pudo abrir el selector de archivos del navegador.".to_owned();
+            self.status = "Could not open the browser file picker.".to_owned();
             return;
         };
         let Some(input) = document
@@ -77,7 +77,7 @@ impl PixelEditorApp {
             .ok()
             .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok())
         else {
-            self.status = "No se pudo preparar el selector de archivos.".to_owned();
+            self.status = "Could not prepare the file picker.".to_owned();
             return;
         };
 
@@ -98,11 +98,11 @@ impl PixelEditorApp {
             let _ = previous_input.remove();
         }
         let Some(root) = document.document_element() else {
-            self.status = "No se encontró el documento del navegador.".to_owned();
+            self.status = "Could not find the browser document.".to_owned();
             return;
         };
         if root.append_child(&input).is_err() {
-            self.status = "No se pudo preparar el selector de archivos.".to_owned();
+            self.status = "Could not prepare the file picker.".to_owned();
             return;
         }
 
@@ -120,7 +120,7 @@ impl PixelEditorApp {
                         let bytes = match wasm_bindgen_futures::JsFuture::from(array_buffer).await {
                             Ok(buffer) => Ok(js_sys::Uint8Array::new(&buffer).to_vec()),
                             Err(error) => Err(error.as_string().unwrap_or_else(|| {
-                                "El navegador no pudo leer el archivo seleccionado.".to_owned()
+                                "The browser could not read the selected file.".to_owned()
                             })),
                         };
                         if sender
@@ -152,13 +152,13 @@ impl PixelEditorApp {
         let bytes = match bytes {
             Ok(bytes) => bytes,
             Err(error) => {
-                self.status = format!("Error al exportar: {error}");
+                self.status = format!("Export failed: {error}");
                 return;
             }
         };
         match download_browser_file(default_name, mime_type, &bytes) {
-            Ok(()) => self.status = format!("Descarga iniciada: {default_name}"),
-            Err(error) => self.status = format!("Error al descargar: {error}"),
+            Ok(()) => self.status = format!("Download started: {default_name}"),
+            Err(error) => self.status = format!("Download failed: {error}"),
         }
     }
 
@@ -168,7 +168,7 @@ impl PixelEditorApp {
             let bytes = match file.bytes {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    self.status = format!("No se pudo leer {}: {error}", file.name);
+                    self.status = format!("Could not read {}: {error}", file.name);
                     continue;
                 }
             };
@@ -178,9 +178,9 @@ impl PixelEditorApp {
                         Ok(project) => self.open_document_tab(
                             project,
                             file.name.clone(),
-                            format!("Proyecto abierto: {}", file.name),
+                            format!("Project opened: {}", file.name),
                         ),
-                        Err(error) => self.status = format!("Error al abrir: {error}"),
+                        Err(error) => self.status = format!("Could not open: {error}"),
                     }
                 }
                 BrowserFileAction::ImportPng => {
@@ -191,9 +191,9 @@ impl PixelEditorApp {
                             self.mark_changed();
                             self.import_path = file.name.clone();
                             self.status =
-                                format!("Imagen importada en la capa activa: {}", file.name);
+                                format!("Image imported into the active layer: {}", file.name);
                         }
-                        Err(error) => self.status = format!("Error al importar: {error}"),
+                        Err(error) => self.status = format!("Import failed: {error}"),
                     }
                 }
             }

@@ -404,6 +404,78 @@ extern "system" {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn native_window_resize_zones(screen: Rect) -> [(egui::viewport::ResizeDirection, Rect, egui::CursorIcon); 8] {
+    use egui::viewport::ResizeDirection::{
+        East, North, NorthEast, NorthWest, South, SouthEast, SouthWest, West,
+    };
+    const EDGE: f32 = 1.0;
+    const CORNER: f32 = 12.0;
+    let (left, right) = (screen.left(), screen.right());
+    let (top, bottom) = (screen.top(), screen.bottom());
+    let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1))
+    };
+    [
+        (NorthWest, rect(left, top, left + CORNER, top + CORNER), egui::CursorIcon::ResizeNorthWest),
+        (
+            North,
+            rect(left + CORNER, top, right - CORNER, top + EDGE),
+            egui::CursorIcon::ResizeNorth,
+        ),
+        (NorthEast, rect(right - CORNER, top, right, top + CORNER), egui::CursorIcon::ResizeNorthEast),
+        (
+            West,
+            rect(left, top + CORNER, left + EDGE, bottom - CORNER),
+            egui::CursorIcon::ResizeWest,
+        ),
+        (
+            East,
+            rect(right - EDGE, top + CORNER, right, bottom - CORNER),
+            egui::CursorIcon::ResizeEast,
+        ),
+        (SouthWest, rect(left, bottom - CORNER, left + CORNER, bottom), egui::CursorIcon::ResizeSouthWest),
+        (
+            South,
+            rect(left + CORNER, bottom - EDGE, right - CORNER, bottom),
+            egui::CursorIcon::ResizeSouth,
+        ),
+        (SouthEast, rect(right - CORNER, bottom - CORNER, right, bottom), egui::CursorIcon::ResizeSouthEast),
+    ]
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_window_resize_handles(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+) -> Option<egui::viewport::ResizeDirection> {
+    let screen = ctx.screen_rect();
+    if screen.width() <= 0.0 || screen.height() <= 0.0 {
+        return None;
+    }
+    let zones = native_window_resize_zones(screen);
+    let previous_clip = ui.clip_rect();
+    ui.set_clip_rect(screen);
+    let mut active = None;
+    for (index, (direction, rect, cursor)) in zones.into_iter().enumerate() {
+        let response = ui
+            .interact(
+                rect,
+                egui::Id::new(("native-window-resize-handle", index)),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(cursor);
+        if response.is_pointer_button_down_on() {
+            active = Some(direction);
+        }
+    }
+    ui.set_clip_rect(previous_clip);
+    if let Some(direction) = active {
+        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+    }
+    active
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 enum NativeWindowControl {
     Minimize,
@@ -438,10 +510,10 @@ fn native_window_control_button(ui: &mut egui::Ui, control: NativeWindowControl)
     pixelpro_ui::paint_icon(ui, icon_rect, icon, icon_color);
 
     let tooltip = match control {
-        NativeWindowControl::Minimize => "Minimizar",
-        NativeWindowControl::Maximized(false) => "Maximizar ventana",
-        NativeWindowControl::Maximized(true) => "Restaurar ventana",
-        NativeWindowControl::Close => "Cerrar",
+        NativeWindowControl::Minimize => "Minimize",
+        NativeWindowControl::Maximized(false) => "Maximize window",
+        NativeWindowControl::Maximized(true) => "Restore window",
+        NativeWindowControl::Close => "Close",
     };
     response.on_hover_text(tooltip)
 }
@@ -1174,17 +1246,17 @@ impl Tool {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Pencil => "Lápiz",
-            Self::Eraser => "Borrador",
-            Self::Fill => "Relleno",
-            Self::Picker => "Cuentagotas",
-            Self::Line => "Línea",
-            Self::Rectangle => "Rectángulo",
-            Self::FilledRectangle => "Rectángulo relleno",
-            Self::Ellipse => "Círculo sin relleno",
-            Self::FilledEllipse => "Círculo relleno",
-            Self::Select => "Selección",
-            Self::Hand => "Mano",
+            Self::Pencil => "Pencil",
+            Self::Eraser => "Eraser",
+            Self::Fill => "Fill",
+            Self::Picker => "Color picker",
+            Self::Line => "Line",
+            Self::Rectangle => "Rectangle",
+            Self::FilledRectangle => "Filled rectangle",
+            Self::Ellipse => "Ellipse",
+            Self::FilledEllipse => "Filled ellipse",
+            Self::Select => "Select",
+            Self::Hand => "Hand",
         }
     }
 }
@@ -1209,9 +1281,9 @@ enum BrushWheelTarget {
 impl BrushWheelTarget {
     fn label(self) -> &'static str {
         match self {
-            Self::Both => "Ambos botones",
-            Self::Left => "Botón izquierdo",
-            Self::Right => "Botón derecho",
+            Self::Both => "Both buttons",
+            Self::Left => "Left button",
+            Self::Right => "Right button",
         }
     }
 }
@@ -1693,7 +1765,7 @@ impl Default for PixelEditorApp {
     fn default() -> Self {
         #[cfg(target_arch = "wasm32")]
         let (browser_file_sender, browser_file_receiver) = std::sync::mpsc::channel();
-        let project = PixelProject::new(64, 64).expect("dimensiones predeterminadas válidas");
+        let project = PixelProject::new(64, 64).expect("valid default dimensions");
 
         Self {
             project: project.clone(),
@@ -1822,7 +1894,7 @@ impl PixelEditorApp {
 
         self.active_document = index;
         self.reset_document_view();
-        self.status = format!("Dibujo activo: {}", self.project.name);
+        self.status = format!("Active drawing: {}", self.project.name);
     }
 
     fn reset_document_view(&mut self) {
@@ -1921,9 +1993,9 @@ impl PixelEditorApp {
             Tool::Pencil | Tool::Eraser | Tool::Line => {
                 ui.horizontal(|ui| {
                     ui.label(if tool == Tool::Line {
-                        "Grosor"
+                        "Thickness"
                     } else {
-                        "Tamaño"
+                        "Size"
                     });
                     let slider_width = (ui.available_width() - 62.0).max(40.0);
                     ui.add_sized(
@@ -1932,7 +2004,7 @@ impl PixelEditorApp {
                             .show_value(false)
                             .clamping(egui::SliderClamping::Edits),
                     )
-                    .on_hover_text("El deslizador llega a 32 px; usa el número para más");
+                    .on_hover_text("The slider goes up to 32 px; use the number for more");
                     let response = ui.add(
                         egui::DragValue::new(&mut settings.brush_size)
                             .speed(1.0)
@@ -1943,23 +2015,23 @@ impl PixelEditorApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Forma");
+                    ui.label("Shape");
                     egui::ComboBox::from_id_salt(("brush-shape-selector", tool.index()))
                         .selected_text(match settings.brush_shape {
-                            BrushShape::Square => "Cuadrado",
-                            BrushShape::Circle => "Círculo",
+                            BrushShape::Square => "Square",
+                            BrushShape::Circle => "Circle",
                         })
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut settings.brush_shape,
                                 BrushShape::Square,
-                                "Cuadrado",
+                                "Square",
                             );
                             ui.selectable_value(
                                 &mut settings.brush_shape,
                                 BrushShape::Circle,
-                                "Círculo",
+                                "Circle",
                             );
                         });
                 });
@@ -1967,7 +2039,7 @@ impl PixelEditorApp {
             Tool::Rectangle | Tool::Ellipse => {
                 ui.add(
                     egui::Slider::new(&mut settings.line_thickness, 1..=16)
-                        .text("Grosor de línea")
+                        .text("Line thickness")
                         .suffix(" px"),
                 );
             }
@@ -1976,58 +2048,58 @@ impl PixelEditorApp {
             | Tool::FilledRectangle
             | Tool::FilledEllipse
             | Tool::Hand => {
-                ui.label(egui::RichText::new("Sin propiedades configurables").weak());
+                ui.label(egui::RichText::new("No configurable properties").weak());
             }
             Tool::Select => {
                 ui.horizontal(|ui| {
-                    ui.label("Forma");
+                    ui.label("Shape");
                     egui::ComboBox::from_id_salt("selection-shape-selector")
                         .selected_text(match selection_mode {
-                            SelectionMode::Rectangle => "Rectangular",
-                            SelectionMode::Ellipse => "Elíptica",
-                            SelectionMode::Circle => "Circular",
-                            SelectionMode::Freehand => "Lazo libre",
+                            SelectionMode::Rectangle => "Rectangle",
+                            SelectionMode::Ellipse => "Ellipse",
+                            SelectionMode::Circle => "Circle",
+                            SelectionMode::Freehand => "Freehand lasso",
                         })
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 selection_mode,
                                 SelectionMode::Rectangle,
-                                "Rectangular",
+                                "Rectangle",
                             );
-                            ui.selectable_value(selection_mode, SelectionMode::Ellipse, "Elíptica");
-                            ui.selectable_value(selection_mode, SelectionMode::Circle, "Circular");
+                            ui.selectable_value(selection_mode, SelectionMode::Ellipse, "Ellipse");
+                            ui.selectable_value(selection_mode, SelectionMode::Circle, "Circle");
                             ui.selectable_value(
                                 selection_mode,
                                 SelectionMode::Freehand,
-                                "Lazo libre",
+                                "Freehand lasso",
                             );
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Operación");
+                    ui.label("Operation");
                     egui::ComboBox::from_id_salt("selection-operation-selector")
                         .selected_text(match selection_operation {
-                            SelectionOperation::Replace => "Reemplazar",
-                            SelectionOperation::Add => "Añadir",
-                            SelectionOperation::Subtract => "Restar",
+                            SelectionOperation::Replace => "Replace",
+                            SelectionOperation::Add => "Add",
+                            SelectionOperation::Subtract => "Subtract",
                         })
                         .width(ui.available_width())
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 selection_operation,
                                 SelectionOperation::Replace,
-                                "Reemplazar",
+                                "Replace",
                             );
                             ui.selectable_value(
                                 selection_operation,
                                 SelectionOperation::Add,
-                                "Añadir",
+                                "Add",
                             );
                             ui.selectable_value(
                                 selection_operation,
                                 SelectionOperation::Subtract,
-                                "Restar",
+                                "Subtract",
                             );
                         });
                 });
@@ -2054,7 +2126,7 @@ impl PixelEditorApp {
     fn create_new_canvas(&mut self, width: usize, height: usize) {
         match PixelProject::new(width, height) {
             Ok(project) => {
-                let status = format!("Nuevo lienzo de {width} × {height} px");
+                let status = format!("New {width} × {height} px canvas");
                 if self.can_replace_active_canvas() {
                     let tool_settings = self.new_document_tool_settings();
                     self.project = project.clone();
@@ -2098,10 +2170,10 @@ impl PixelEditorApp {
             return false;
         };
 
-        project.name == "Sin título"
+        project.name == "Untitled"
             && project.fps == 12.0
             && project.layers.len() == 1
-            && layer.name == "Capa 1"
+            && layer.name == "Layer 1"
             && layer.visible
             && layer.opacity == 255
             && layer.opacity_keyframes.is_empty()
@@ -2160,7 +2232,7 @@ impl PixelEditorApp {
             self.active_document -= 1;
         }
         self.pending_close_document = None;
-        self.status = format!("Dibujo cerrado: {name}");
+        self.status = format!("Drawing closed: {name}");
     }
 
     fn move_document(&mut self, source: usize, target: usize) {
@@ -2290,19 +2362,19 @@ impl PixelEditorApp {
         }
 
         let title = if close_for_app {
-            "Cambios sin guardar".to_owned()
+            "Unsaved changes".to_owned()
         } else {
             self.document_name(index).to_owned()
         };
         let message = if close_for_app {
             let unsaved = self.unsaved_document_indices().len();
             if unsaved == 1 {
-                format!("{} tiene cambios sin guardar.", self.document_name(index))
+                format!("{} has unsaved changes.", self.document_name(index))
             } else {
-                format!("Hay {unsaved} dibujos con cambios sin guardar.")
+                format!("There are {unsaved} drawings with unsaved changes.")
             }
         } else {
-            format!("{} tiene cambios sin guardar.", title)
+            format!("{} has unsaved changes.", title)
         };
         let mut open = true;
         let mut save_and_close = false;
@@ -2317,23 +2389,23 @@ impl PixelEditorApp {
                 ui.label(message);
                 ui.horizontal(|ui| {
                     let save_label = if close_for_app {
-                        "Guardar y salir"
+                        "Save and quit"
                     } else {
-                        "Guardar y cerrar"
+                        "Save and close"
                     };
                     if ui.button(save_label).clicked() {
                         save_and_close = true;
                     }
                     let discard_label = if close_for_app {
-                        "Salir sin guardar"
+                        "Quit without saving"
                     } else {
-                        "Cerrar sin guardar"
+                        "Close without saving"
                     };
                     if ui.button(discard_label).clicked() {
                         discard_and_close = true;
                     }
                 });
-                if ui.button("Cancelar").clicked() {
+                if ui.button("Cancel").clicked() {
                     cancel = true;
                 }
             });
@@ -2371,7 +2443,7 @@ impl PixelEditorApp {
 
     fn resize_active_canvas(&mut self, width: usize, height: usize) {
         if width == self.project.width && height == self.project.height {
-            self.status = "El lienzo ya tiene ese tamaño".to_owned();
+            self.status = "The canvas already has that size".to_owned();
             return;
         }
 
@@ -2387,7 +2459,7 @@ impl PixelEditorApp {
                 self.paste_preview = None;
                 self.fit_canvas_requested = true;
                 self.mark_changed();
-                self.status = format!("Lienzo redimensionado a {width} × {height} px");
+                self.status = format!("Canvas resized to {width} × {height} px");
             }
             Err(error) => self.status = error,
         }
@@ -2398,13 +2470,13 @@ impl PixelEditorApp {
             let mut open = self.show_new_canvas_dialog;
             let mut create = false;
             let mut cancel = false;
-            egui::Window::new("Nuevo lienzo")
+            egui::Window::new("New canvas")
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Ancho");
+                        ui.label("Width");
                         ui.add(
                             egui::DragValue::new(&mut self.canvas_width)
                                 .range(1..=pixelpro_core::MAX_DIMENSION)
@@ -2412,7 +2484,7 @@ impl PixelEditorApp {
                         );
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Alto");
+                        ui.label("Height");
                         ui.add(
                             egui::DragValue::new(&mut self.canvas_height)
                                 .range(1..=pixelpro_core::MAX_DIMENSION)
@@ -2420,10 +2492,10 @@ impl PixelEditorApp {
                         );
                     });
                     ui.horizontal(|ui| {
-                        if ui.button("Crear lienzo").clicked() {
+                        if ui.button("Create canvas").clicked() {
                             create = true;
                         }
-                        if ui.button("Cancelar").clicked() {
+                        if ui.button("Cancel").clicked() {
                             cancel = true;
                         }
                     });
@@ -2441,13 +2513,13 @@ impl PixelEditorApp {
             let mut open = self.show_resize_canvas_dialog;
             let mut resize = false;
             let mut cancel = false;
-            egui::Window::new("Redimensionar lienzo")
+            egui::Window::new("Resize canvas")
                 .collapsible(false)
                 .resizable(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Ancho");
+                        ui.label("Width");
                         ui.add(
                             egui::DragValue::new(&mut self.canvas_width)
                                 .range(1..=pixelpro_core::MAX_DIMENSION)
@@ -2455,19 +2527,19 @@ impl PixelEditorApp {
                         );
                     });
                     ui.horizontal(|ui| {
-                        ui.label("Alto");
+                        ui.label("Height");
                         ui.add(
                             egui::DragValue::new(&mut self.canvas_height)
                                 .range(1..=pixelpro_core::MAX_DIMENSION)
                                 .suffix(" px"),
                         );
                     });
-                    ui.label("El contenido conserva su esquina superior izquierda; al reducir, se recorta.");
+                    ui.label("The content keeps its top-left corner; resizing smaller crops it.");
                     ui.horizontal(|ui| {
                         if ui.button("Aplicar").clicked() {
                             resize = true;
                         }
-                        if ui.button("Cancelar").clicked() {
+                        if ui.button("Cancel").clicked() {
                             cancel = true;
                         }
                     });
@@ -2485,13 +2557,13 @@ impl PixelEditorApp {
     fn settings_snapshot(&self) -> EditorSettings {
         self.settings
             .lock()
-            .expect("estado de ajustes bloqueado")
+            .expect("settings state is locked")
             .clone()
     }
 
     fn consume_onion_settings_changed(&mut self) {
         let changed = {
-            let mut settings = self.settings.lock().expect("estado de ajustes bloqueado");
+            let mut settings = self.settings.lock().expect("settings state is locked");
             std::mem::take(&mut settings.onion_settings_changed)
         };
         if changed {
@@ -2623,7 +2695,7 @@ impl PixelEditorApp {
             None => None,
         };
         if self.selection_is_empty() {
-            self.status = "Selección vacía: no se modificarán píxeles".to_owned();
+            self.status = "Empty selection: no pixels will be changed".to_owned();
         }
     }
 
@@ -2631,7 +2703,7 @@ impl PixelEditorApp {
         self.selection = None;
         self.selection_before_drag = None;
         self.selection_path.clear();
-        self.status = "Selección eliminada".to_owned();
+        self.status = "Selection cleared".to_owned();
     }
 
     fn invert_selection(&mut self) {
@@ -2641,7 +2713,7 @@ impl PixelEditorApp {
             .unwrap_or_else(|| SelectionMask::full(self.project.width, self.project.height));
         selection.invert();
         self.selection = Some(selection);
-        self.status = "Selección invertida".to_owned();
+        self.status = "Selection inverted".to_owned();
     }
 
     fn resize_selection(&mut self, grow: bool) {
@@ -2651,15 +2723,15 @@ impl PixelEditorApp {
         selection.grow_or_shrink(grow);
         self.selection = Some(selection);
         self.status = if grow {
-            "Selección ampliada".to_owned()
+            "Selection expanded".to_owned()
         } else {
-            "Selección reducida".to_owned()
+            "Selection shrunk".to_owned()
         };
     }
 
     fn copy_selection(&mut self, cut: bool) {
         if self.selection_is_empty() {
-            self.status = "Selección vacía: no hay píxeles que copiar".to_owned();
+            self.status = "Empty selection: no pixels to copy".to_owned();
             return;
         }
         let region = self.active_region();
@@ -2678,7 +2750,7 @@ impl PixelEditorApp {
         let Some((buffer, trim_x, trim_y)) = trim_transparent_buffer(buffer) else {
             self.clipboard = None;
             self.clipboard_origin = None;
-            self.status = "No hay píxeles visibles para copiar".to_owned();
+            self.status = "No visible pixels to copy".to_owned();
             return;
         };
         self.clipboard_origin = Some((region.x + trim_x, region.y + trim_y));
@@ -2692,9 +2764,9 @@ impl PixelEditorApp {
             {
                 self.mark_changed();
             }
-            self.status = "Selección cortada".to_owned();
+            self.status = "Selection cut".to_owned();
         } else {
-            self.status = "Selección copiada".to_owned();
+            self.status = "Selection copied".to_owned();
         }
         self.selection = None;
         self.selection_before_drag = None;
@@ -2718,7 +2790,7 @@ impl PixelEditorApp {
             .clear_region_with_mask(region, selection_mask.as_deref())
         {
             self.mark_changed();
-            self.status = "Selección borrada".to_owned();
+            self.status = "Selection erased".to_owned();
         }
     }
 
@@ -2755,7 +2827,7 @@ impl PixelEditorApp {
             dragging: None,
         });
         self.status =
-            "Previsualización de pegado: arrastra, redimensiona y confirma con Intro".to_owned();
+            "Paste preview: drag, resize, and confirm with Enter".to_owned();
     }
 
     fn refresh_paste_preview_texture(&mut self, ctx: &egui::Context) {
@@ -2794,7 +2866,7 @@ impl PixelEditorApp {
         let height = preview.height.round().max(1.0) as usize;
         let Some(buffer) = transform_paste_buffer(&preview.buffer, width, height, preview.rotation)
         else {
-            self.status = "No se pudo transformar la previsualización".to_owned();
+            self.status = "Could not transform the preview".to_owned();
             return;
         };
         let center_x = preview.x + preview.width * 0.5;
@@ -2826,9 +2898,9 @@ impl PixelEditorApp {
             .collect();
         if pixels.is_empty() {
             self.status = if selection_active {
-                "El pegado no toca la selección activa".to_owned()
+                "The paste does not touch the active selection".to_owned()
             } else {
-                "El pegado queda fuera del lienzo".to_owned()
+                "The paste is outside the canvas".to_owned()
             };
             return;
         }
@@ -2839,7 +2911,7 @@ impl PixelEditorApp {
         }
         if changed {
             self.mark_changed();
-            self.status = "Imagen pegada".to_owned();
+            self.status = "Image pasted".to_owned();
         }
     }
 
@@ -2855,7 +2927,7 @@ impl PixelEditorApp {
             .apply_destructive_effect(&effect, region, selection_mask.as_deref())
         {
             self.mark_changed();
-            self.status = format!("Efecto destructivo aplicado: {label}");
+            self.status = format!("Destructive effect applied: {label}");
         }
     }
 }
@@ -2938,11 +3010,11 @@ impl eframe::App for PixelEditorApp {
                     || (input.modifiers.shift && input.key_pressed(egui::Key::Z)));
             if undo_pressed && self.project.undo(&mut self.history) {
                 self.mark_changed();
-                self.status = "Deshacer".to_owned();
+                self.status = "Undo".to_owned();
             }
             if redo_pressed && self.project.redo(&mut self.history) {
                 self.mark_changed();
-                self.status = "Rehacer".to_owned();
+                self.status = "Redo".to_owned();
             }
             if input.modifiers.command && input.key_pressed(egui::Key::C) {
                 self.copy_selection(false);
@@ -3041,15 +3113,15 @@ impl eframe::App for PixelEditorApp {
                             .color(Color32::from_rgb(139, 162, 232)),
                     );
                     ui.separator();
-                    ui.menu_button("Archivo", |ui| {
-                        ui.menu_button("Nuevo", |ui| {
+                    ui.menu_button("File", |ui| {
+                        ui.menu_button("New", |ui| {
                             for (label, width, height) in [
-                                ("Icono pequeño", 16, 16),
-                                ("Icono", 32, 32),
-                                ("Lienzo", 64, 64),
-                                ("Retrato", 128, 128),
-                                ("Grande", 256, 256),
-                                ("Paisaje", 320, 180),
+                                ("Small icon", 16, 16),
+                                ("Icon", 32, 32),
+                                ("Canvas", 64, 64),
+                                ("Portrait", 128, 128),
+                                ("Large", 256, 256),
+                                ("Landscape", 320, 180),
                                 ("HD", 640, 360),
                             ] {
                                 if ui.button(format!("{label} · {width} × {height}")).clicked() {
@@ -3058,55 +3130,55 @@ impl eframe::App for PixelEditorApp {
                                 }
                             }
                             ui.separator();
-                            if ui.button("Tamaño personalizado…").clicked() {
+                            if ui.button("Custom size…").clicked() {
                                 self.canvas_width = 64;
                                 self.canvas_height = 64;
                                 self.show_new_canvas_dialog = true;
                                 ui.close_menu();
                             }
                         });
-                        if ui.button("Redimensionar lienzo…").clicked() {
+                        if ui.button("Resize canvas…").clicked() {
                             self.canvas_width = self.project.width;
                             self.canvas_height = self.project.height;
                             self.show_resize_canvas_dialog = true;
                             ui.close_menu();
                         }
                         ui.separator();
-                        if ui.button("Abrir proyecto…").clicked() {
+                        if ui.button("Open project…").clicked() {
                             self.open_project_dialog(ctx);
                         }
-                        if ui.button("Guardar proyecto").clicked() {
+                        if ui.button("Save project").clicked() {
                             self.save_project(ctx);
                         }
-                        if ui.button("Guardar proyecto como…").clicked() {
+                        if ui.button("Save project as…").clicked() {
                             self.save_project_as(ctx);
                         }
                         ui.separator();
-                        if ui.button("Importar imagen PNG…").clicked() {
+                        if ui.button("Import PNG image…").clicked() {
                             self.import_png_dialog(ctx);
                         }
                     });
-                    ui.menu_button("Edición", |ui| {
-                        if ui.button("Deshacer     Ctrl+Z").clicked()
+                    ui.menu_button("Edit", |ui| {
+                        if ui.button("Undo     Ctrl+Z").clicked()
                             && self.project.undo(&mut self.history)
                         {
                             self.mark_changed();
                         }
-                        if ui.button("Rehacer     Ctrl+Y / Ctrl+Shift+Z").clicked()
+                        if ui.button("Redo     Ctrl+Y / Ctrl+Shift+Z").clicked()
                             && self.project.redo(&mut self.history)
                         {
                             self.mark_changed();
                         }
                         ui.separator();
                         for (transform, label) in [
-                            (Transform::FlipHorizontal, "Voltear horizontal"),
-                            (Transform::FlipVertical, "Voltear vertical"),
-                            (Transform::RotateClockwise, "Rotar 90°"),
+                            (Transform::FlipHorizontal, "Flip horizontal"),
+                            (Transform::FlipVertical, "Flip vertical"),
+                            (Transform::RotateClockwise, "Rotate 90°"),
                         ] {
                             if ui.button(label).clicked() {
                                 if self.selection_is_empty() {
                                     self.status =
-                                        "Selección vacía: no hay píxeles que transformar".to_owned();
+                                        "Empty selection: no pixels to transform".to_owned();
                                 } else {
                                     let region = self.active_region();
                                     let selection_mask =
@@ -3123,71 +3195,71 @@ impl eframe::App for PixelEditorApp {
                             }
                         }
                         ui.separator();
-                        ui.menu_button("Efectos destructivos", |ui| {
+                        ui.menu_button("Destructive effects", |ui| {
                             for (effect, label) in [
-                                (LayerEffect::Invert, "Invertir colores"),
-                                (LayerEffect::Grayscale, "Escala de grises"),
+                                (LayerEffect::Invert, "Invert colors"),
+                                (LayerEffect::Grayscale, "Grayscale"),
                                 (LayerEffect::Sepia, "Sepia"),
-                                (LayerEffect::Brightness(32), "Aumentar brillo"),
-                                (LayerEffect::Brightness(-32), "Disminuir brillo"),
-                                (LayerEffect::Contrast(24), "Aumentar contraste"),
-                                (LayerEffect::Contrast(-24), "Disminuir contraste"),
-                                (LayerEffect::Posterize(4), "Posterizar (4 niveles)"),
+                                (LayerEffect::Brightness(32), "Increase brightness"),
+                                (LayerEffect::Brightness(-32), "Decrease brightness"),
+                                (LayerEffect::Contrast(24), "Increase contrast"),
+                                (LayerEffect::Contrast(-24), "Decrease contrast"),
+                                (LayerEffect::Posterize(4), "Posterize (4 levels)"),
                             ] {
                                 if ui.button(label).clicked() {
                                     self.apply_destructive_effect(effect, label);
                                 }
                             }
-                            ui.label("Se aplica a la capa actual y respeta la selección.");
+                            ui.label("Applies to the current layer and respects the selection.");
                         });
                         ui.separator();
-                        if ui.button("Ajustes…").clicked() {
+                        if ui.button("Settings…").clicked() {
                             toolbar_settings
                                 .lock()
-                                .expect("estado de ajustes bloqueado")
+                                .expect("settings state is locked")
                                 .show_settings = true;
                         }
                     });
-                    ui.menu_button("Selección", |ui| {
-                        if ui.button("Seleccionar todo     Ctrl+A").clicked() {
+                    ui.menu_button("Selection", |ui| {
+                        if ui.button("Select all     Ctrl+A").clicked() {
                             self.selection = Some(SelectionMask::full(
                                 self.project.width,
                                 self.project.height,
                             ));
                         }
-                        if ui.button("Invertir selección     Ctrl+Shift+I").clicked() {
+                        if ui.button("Invert selection     Ctrl+Shift+I").clicked() {
                             self.invert_selection();
                         }
-                        if ui.button("Deseleccionar     Ctrl+D").clicked() {
+                        if ui.button("Deselect     Ctrl+D").clicked() {
                             self.deselect();
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("− Reducir").clicked() {
+                            if ui.button("− Shrink").clicked() {
                                 self.resize_selection(false);
                             }
-                            if ui.button("+ Ampliar").clicked() {
+                            if ui.button("+ Expand").clicked() {
                                 self.resize_selection(true);
                             }
                         });
                         ui.separator();
-                        if ui.button("Copiar     Ctrl+C").clicked() {
+                        if ui.button("Copy     Ctrl+C").clicked() {
                             self.copy_selection(false);
                         }
-                        if ui.button("Cortar     Ctrl+X").clicked() {
+                        if ui.button("Cut     Ctrl+X").clicked() {
                             self.copy_selection(true);
                         }
-                        if ui.button("Pegar…     Ctrl+V").clicked() {
+                        if ui.button("Paste…     Ctrl+V").clicked() {
                             self.start_paste_preview(ctx);
                         }
                     });
-                    ui.menu_button("Ver", |ui| {
+                    ui.menu_button("View", |ui| {
                         let onion_changed = {
                             let mut settings = toolbar_settings
                                 .lock()
-                                .expect("estado de ajustes bloqueado");
+                                .expect("settings state is locked");
                             let onion_changed =
                                 app_checkbox(ui, &mut settings.onion_skin, "Onion skin").changed();
-                            app_checkbox(ui, &mut settings.show_tile_grid, "Guías de tile");
+                            app_checkbox(ui, &mut settings.show_tile_grid, "Tile guides");
                             ui.add(egui::Slider::new(&mut settings.tile_size, 1..=64).text("Tile"));
                             onion_changed
                         };
@@ -3195,18 +3267,18 @@ impl eframe::App for PixelEditorApp {
                             self.onion_texture = None;
                         }
                     });
-                    ui.menu_button("Exportar", |ui| {
-                        if ui.button("Proyecto completo (.ppr)…").clicked() {
+                    ui.menu_button("Export", |ui| {
+                        if ui.button("Full project (.ppr)…").clicked() {
                             self.export_project_dialog();
                         }
                         ui.separator();
-                        if ui.button("Fotograma actual como PNG…").clicked() {
+                        if ui.button("Current frame as PNG…").clicked() {
                             self.export_png_dialog();
                         }
-                        if ui.button("Animación como GIF…").clicked() {
+                        if ui.button("Animation as GIF…").clicked() {
                             self.export_gif_dialog();
                         }
-                        if ui.button("Animación como spritesheet…").clicked() {
+                        if ui.button("Animation as spritesheet…").clicked() {
                             self.export_spritesheet_dialog();
                         }
                     });
@@ -3250,9 +3322,9 @@ impl eframe::App for PixelEditorApp {
                         }
                         ui.label(
                             egui::RichText::new(if self.dirty {
-                                "Sin guardar"
+                                "Unsaved"
                             } else {
-                                "Guardado"
+                                "Saved"
                             })
                             .color(if self.dirty {
                                 Color32::from_rgb(236, 183, 89)
@@ -3264,30 +3336,30 @@ impl eframe::App for PixelEditorApp {
                             ui,
                             false,
                             pixelpro_ui::UiIcon::Redo,
-                            "Rehacer",
+                            "Redo",
                             Vec2::splat(22.0),
                         ) && self.project.redo(&mut self.history)
                         {
                             self.mark_changed();
-                            self.status = "Rehacer".to_owned();
+                            self.status = "Redo".to_owned();
                         }
                         if pixelpro_ui::icon_button(
                             ui,
                             false,
                             pixelpro_ui::UiIcon::Undo,
-                            "Deshacer",
+                            "Undo",
                             Vec2::splat(22.0),
                         ) && self.project.undo(&mut self.history)
                         {
                             self.mark_changed();
-                            self.status = "Deshacer".to_owned();
+                            self.status = "Undo".to_owned();
                         }
                         ui.separator();
                         if pixelpro_ui::icon_button(
                             ui,
                             false,
                             pixelpro_ui::UiIcon::ZoomIn,
-                            "Acercar",
+                            "Zoom in",
                             Vec2::splat(22.0),
                         ) {
                             self.zoom = (self.zoom * 1.25).min(MAX_CANVAS_ZOOM);
@@ -3296,14 +3368,14 @@ impl eframe::App for PixelEditorApp {
                             ui,
                             false,
                             pixelpro_ui::UiIcon::ZoomOut,
-                            "Alejar",
+                            "Zoom out",
                             Vec2::splat(22.0),
                         ) {
                             self.zoom = (self.zoom / 1.25).max(MIN_CANVAS_ZOOM);
                         }
                         if ui
-                            .small_button("Ajustar")
-                            .on_hover_text("Centrar y ajustar el lienzo al espacio visible")
+                            .small_button("Fit")
+                            .on_hover_text("Center and fit the canvas to the visible area")
                             .clicked()
                         {
                             self.fit_canvas_requested = true;
@@ -3471,7 +3543,7 @@ impl eframe::App for PixelEditorApp {
                                                             .min_size(edit_rect.size())
                                                             .desired_width(edit_rect.width())
                                                             .vertical_align(egui::Align::Center)
-                                                            .hint_text("Nombre del proyecto"),
+                                                            .hint_text("Project name"),
                                                         )
                                                     },
                                                 );
@@ -3556,9 +3628,9 @@ impl eframe::App for PixelEditorApp {
                                             self.finish_rename(false);
                                         }
                                         response.on_hover_text(if is_renaming {
-                                            "Intro confirma · Escape cancela"
+                                            "Enter confirms · Escape cancels"
                                         } else {
-                                            "Doble clic para renombrar · arrastra para reordenar · X para cerrar"
+                                            "Double-click to rename · drag to reorder · X to close"
                                         });
                                     });
                                 }
@@ -3635,17 +3707,17 @@ impl eframe::App for PixelEditorApp {
                     ui.label(egui::RichText::new("TOOLS").size(9.0).strong().weak());
                     ui.add_space(5.0);
                     for (tool, label, shortcut) in [
-                        (Tool::Select, "Selección", "M"),
-                        (Tool::Pencil, "Lápiz", "B"),
-                        (Tool::Eraser, "Borrador", "E"),
-                        (Tool::Fill, "Relleno", "G"),
-                        (Tool::Picker, "Cuentagotas", "I"),
-                        (Tool::Line, "Línea", "L"),
-                        (Tool::Rectangle, "Rectángulo", "R"),
-                        (Tool::FilledRectangle, "Rectángulo relleno", ""),
-                        (Tool::Ellipse, "Elipse", ""),
-                        (Tool::FilledEllipse, "Círculo relleno", ""),
-                        (Tool::Hand, "Mano", "H"),
+                        (Tool::Select, "Select", "M"),
+                        (Tool::Pencil, "Pencil", "B"),
+                        (Tool::Eraser, "Eraser", "E"),
+                        (Tool::Fill, "Fill", "G"),
+                        (Tool::Picker, "Color picker", "I"),
+                        (Tool::Line, "Line", "L"),
+                        (Tool::Rectangle, "Rectangle", "R"),
+                        (Tool::FilledRectangle, "Filled rectangle", ""),
+                        (Tool::Ellipse, "Ellipse", ""),
+                        (Tool::FilledEllipse, "Filled ellipse", ""),
+                        (Tool::Hand, "Hand", "H"),
                     ] {
                         if let Some(button) = pixelpro_ui::tool_button(
                             ui,
@@ -3653,7 +3725,7 @@ impl eframe::App for PixelEditorApp {
                             self.right_tool == tool,
                             label,
                             shortcut,
-                            (tool == Tool::Picker).then_some("rueda: clic rápido"),
+                            (tool == Tool::Picker).then_some("wheel: quick click"),
                         ) {
                             assign_tool_to_button(
                                 &mut self.left_tool,
@@ -3687,14 +3759,14 @@ impl eframe::App for PixelEditorApp {
                         );
                         ui.separator();
                         ui.label(
-                            egui::RichText::new("AJUSTES DE HERRAMIENTA")
+                            egui::RichText::new("TOOL SETTINGS")
                                 .small()
                                 .strong()
                                 .weak(),
                         );
                         for (button_label, tool) in [
-                            ("Botón izquierdo", self.left_tool),
-                            ("Botón derecho", self.right_tool),
+                            ("Left button", self.left_tool),
+                            ("Right button", self.right_tool),
                         ] {
                             let mut tool_settings = self.tool_settings[tool.index()];
                             ui.group(|ui| {
@@ -3714,7 +3786,7 @@ impl eframe::App for PixelEditorApp {
                         }
                         ui.separator();
 
-                        egui::CollapsingHeader::new("Propiedades")
+                        egui::CollapsingHeader::new("Properties")
                             .default_open(true)
                             .show(ui, |ui| {
                                 let layer_index = self.project.current_layer;
@@ -3724,7 +3796,7 @@ impl eframe::App for PixelEditorApp {
                                     .add(
                                         egui::TextEdit::singleline(&mut name)
                                             .desired_width(ui.available_width())
-                                            .hint_text("Nombre de capa"),
+                                            .hint_text("Layer name"),
                                     )
                                     .changed()
                                 {
@@ -3733,8 +3805,8 @@ impl eframe::App for PixelEditorApp {
                                     self.mark_changed();
                                 }
                                 ui.horizontal(|ui| {
-                                    ui.label("Opacidad");
-                                    app_checkbox(ui, &mut self.record_opacity, "Clave");
+                                    ui.label("Opacity");
+                                    app_checkbox(ui, &mut self.record_opacity, "Key");
                                 });
                                 let mut opacity =
                                     self.project.layer_opacity_at(layer_index, frame_index) as f32
@@ -3764,9 +3836,9 @@ impl eframe::App for PixelEditorApp {
                                 }
                                 if ui
                                     .small_button(if has_opacity_key {
-                                        "- Quitar clave de opacidad"
+                                        "- Remove opacity key"
                                     } else {
-                                        "Crear clave de opacidad"
+                                        "Create opacity key"
                                     })
                                     .clicked()
                                 {
@@ -3785,16 +3857,16 @@ impl eframe::App for PixelEditorApp {
                                 }
                             });
 
-                        egui::CollapsingHeader::new("Efectos de capa")
+                        egui::CollapsingHeader::new("Layer effects")
                             .default_open(false)
                             .show(ui, |ui| {
                                 let effect_names = [
-                                    "Invertir",
-                                    "Escala de grises",
+                                    "Invert",
+                                    "Grayscale",
                                     "Sepia",
-                                    "Brillo +24",
-                                    "Contraste +35",
-                                    "Posterizar (4 niveles)",
+                                    "Brightness +24",
+                                    "Contrast +35",
+                                    "Posterize (4 levels)",
                                 ];
                                 egui::ComboBox::from_id_salt("layer-effect-picker")
                                     .selected_text(effect_names[self.effect_choice])
@@ -3807,7 +3879,7 @@ impl eframe::App for PixelEditorApp {
                                             );
                                         }
                                     });
-                                if ui.button("Añadir efecto").clicked() {
+                                if ui.button("Add effect").clicked() {
                                     let effect = match self.effect_choice {
                                         0 => LayerEffect::Invert,
                                         1 => LayerEffect::Grayscale,
@@ -3826,12 +3898,12 @@ impl eframe::App for PixelEditorApp {
                                     .clone();
                                 for (index, effect) in effects.iter().enumerate() {
                                     let label = match effect {
-                                        LayerEffect::Invert => "Invertir",
-                                        LayerEffect::Grayscale => "Escala de grises",
+                                        LayerEffect::Invert => "Invert",
+                                        LayerEffect::Grayscale => "Grayscale",
                                         LayerEffect::Sepia => "Sepia",
-                                        LayerEffect::Brightness(_) => "Brillo",
-                                        LayerEffect::Contrast(_) => "Contraste",
-                                        LayerEffect::Posterize(_) => "Posterizar",
+                                        LayerEffect::Brightness(_) => "Brightness",
+                                        LayerEffect::Contrast(_) => "Contrast",
+                                        LayerEffect::Posterize(_) => "Posterize",
                                     };
                                     let mut updated_effect = effect.clone();
                                     let mut effect_changed = false;
@@ -3861,21 +3933,21 @@ impl eframe::App for PixelEditorApp {
                                                     .add(
                                                         egui::DragValue::new(levels)
                                                             .range(2..=255)
-                                                            .suffix(" niveles"),
+                                                            .suffix(" levels"),
                                                     )
                                                     .changed();
                                             }
                                             _ => {}
                                         }
-                                        if index > 0 && ui.small_button("Subir").clicked() {
+                                        if index > 0 && ui.small_button("Move up").clicked() {
                                             move_to = Some(index - 1);
                                         }
                                         if index + 1 < effects.len()
-                                            && ui.small_button("Bajar").clicked()
+                                            && ui.small_button("Move down").clicked()
                                         {
                                             move_to = Some(index + 1);
                                         }
-                                        remove_effect = ui.small_button("Quitar").clicked();
+                                        remove_effect = ui.small_button("Remove").clicked();
                                     });
                                     if effect_changed {
                                         self.project.begin_edit(&mut self.history);
@@ -3907,10 +3979,10 @@ impl eframe::App for PixelEditorApp {
                             .default_open(false)
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label("Tamaño");
+                                    ui.label("Size");
                                     let mut settings = inspector_settings
                                         .lock()
-                                        .expect("estado de ajustes bloqueado");
+                                        .expect("settings state is locked");
                                     ui.add(
                                         egui::DragValue::new(&mut settings.tile_size).range(1..=64),
                                     );
@@ -3919,9 +3991,9 @@ impl eframe::App for PixelEditorApp {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.tile_name)
                                             .desired_width(110.0)
-                                            .hint_text("Nombre"),
+                                            .hint_text("Name"),
                                     );
-                                    if ui.small_button("Crear").clicked() {
+                                    if ui.small_button("Create").clicked() {
                                         if let Some(selection) = self.selection.clone() {
                                             let Some(region) = selection.bounds() else {
                                                 return;
@@ -3948,11 +4020,11 @@ impl eframe::App for PixelEditorApp {
                                                 self.active_tile = self.project.tiles.len() - 1;
                                                 self.mark_changed();
                                                 self.status =
-                                                    format!("Tile creado: {}", self.tile_name);
+                                                    format!("Tile created: {}", self.tile_name);
                                             }
                                         } else {
                                             self.status =
-                                                "Selecciona una región antes de crear un tile"
+                                                "Select a region before creating a tile"
                                                     .to_owned();
                                         }
                                     }
@@ -3973,7 +4045,7 @@ impl eframe::App for PixelEditorApp {
                                 }
                             });
 
-                        egui::CollapsingHeader::new("Paleta")
+                        egui::CollapsingHeader::new("Palette")
                             .default_open(false)
                             .show(ui, |ui| {
                                 pixelpro_ui::color_palette(ui, &mut self.color);
@@ -4010,9 +4082,9 @@ impl eframe::App for PixelEditorApp {
                                 pixelpro_ui::UiIcon::TimelineExpand
                             },
                             if self.timeline_expanded {
-                                "Contraer animación"
+                                "Collapse animation"
                             } else {
-                                "Expandir animación"
+                                "Expand animation"
                             },
                             Vec2::splat(24.0),
                             20.0,
@@ -4030,7 +4102,7 @@ impl eframe::App for PixelEditorApp {
                                 ui,
                                 false,
                                 pixelpro_ui::UiIcon::FirstFrame,
-                                "Ir al primer fotograma",
+                                "Go to first frame",
                                 Vec2::splat(26.0),
                             ) {
                                 self.select_frame(0);
@@ -4039,7 +4111,7 @@ impl eframe::App for PixelEditorApp {
                                 ui,
                                 false,
                                 pixelpro_ui::UiIcon::PreviousFrame,
-                                "Fotograma anterior",
+                                "Previous frame",
                                 Vec2::splat(26.0),
                             ) {
                                 if let Some(target_frame) =
@@ -4057,9 +4129,9 @@ impl eframe::App for PixelEditorApp {
                                     pixelpro_ui::UiIcon::PlayReverse
                                 },
                                 if self.playing && self.playback_reverse {
-                                    "Pausar reproducción hacia atrás"
+                                    "Pause reverse playback"
                                 } else {
-                                    "Reproducir hacia atrás"
+                                    "Play backwards"
                                 },
                                 Vec2::splat(26.0),
                             ) {
@@ -4074,9 +4146,9 @@ impl eframe::App for PixelEditorApp {
                                     pixelpro_ui::UiIcon::Play
                                 },
                                 if self.playing && !self.playback_reverse {
-                                    "Pausar reproducción hacia delante"
+                                    "Pause forward playback"
                                 } else {
-                                    "Reproducir hacia delante"
+                                    "Play forwards"
                                 },
                                 Vec2::splat(26.0),
                             ) {
@@ -4086,7 +4158,7 @@ impl eframe::App for PixelEditorApp {
                                 ui,
                                 false,
                                 pixelpro_ui::UiIcon::NextFrame,
-                                "Fotograma siguiente",
+                                "Next frame",
                                 Vec2::splat(26.0),
                             ) {
                                 if let Some(target_frame) =
@@ -4099,25 +4171,25 @@ impl eframe::App for PixelEditorApp {
                                 ui,
                                 false,
                                 pixelpro_ui::UiIcon::LastFrame,
-                                "Ir al último fotograma",
+                                "Go to last frame",
                                 Vec2::splat(26.0),
                             ) {
                                 self.select_frame(frame_count - 1);
                             }
                         });
                     });
-                    if ui.small_button("Añadir fotograma").clicked() {
+                    if ui.small_button("Add frame").clicked() {
                         self.project.add_frame(&mut self.history);
                         self.mark_changed();
                     }
-                    if ui.small_button("Clonar fotograma").clicked() {
+                    if ui.small_button("Clone frame").clicked() {
                         self.project.clone_current_frame(&mut self.history);
                         self.mark_changed();
                     }
                     if ui
                         .add_enabled(
                             self.project.frames.len() > 1,
-                            egui::Button::new("Eliminar fotograma"),
+                            egui::Button::new("Delete frame"),
                         )
                         .clicked()
                         && self.project.remove_current_frame(&mut self.history)
@@ -4170,7 +4242,7 @@ impl eframe::App for PixelEditorApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             egui::RichText::new(format!(
-                                "{} fotogramas",
+                                "{} frames",
                                 self.project.frames.len()
                             ))
                             .weak(),
@@ -4183,12 +4255,12 @@ impl eframe::App for PixelEditorApp {
             if self.timeline_expanded {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Capas").small().strong());
-                    if ui.small_button("Añadir capa").clicked() {
+                    ui.label(egui::RichText::new("Layers").small().strong());
+                    if ui.small_button("Add layer").clicked() {
                         self.project.add_layer(&mut self.history);
                         self.mark_changed();
                     }
-                    if ui.small_button("Duplicar capa").clicked()
+                    if ui.small_button("Duplicate layer").clicked()
                         && self.project.duplicate_current_layer(&mut self.history)
                     {
                         self.mark_changed();
@@ -4196,9 +4268,9 @@ impl eframe::App for PixelEditorApp {
                     if ui
                         .add_enabled(
                             self.project.layers.len() > 1,
-                            egui::Button::new("Eliminar capa"),
+                            egui::Button::new("Delete layer"),
                         )
-                        .on_hover_text("Eliminar la capa seleccionada")
+                        .on_hover_text("Delete the selected layer")
                         .clicked()
                         && self.project.remove_current_layer(&mut self.history)
                     {
@@ -4208,9 +4280,9 @@ impl eframe::App for PixelEditorApp {
                     if ui
                         .add_enabled(
                             layer_index + 1 < self.project.layers.len(),
-                            egui::Button::new("Subir capa"),
+                            egui::Button::new("Move layer up"),
                         )
-                        .on_hover_text("Subir la capa")
+                        .on_hover_text("Move the layer up")
                         .clicked()
                     {
                         self.project.begin_edit(&mut self.history);
@@ -4219,8 +4291,8 @@ impl eframe::App for PixelEditorApp {
                         }
                     }
                     if ui
-                        .add_enabled(layer_index > 0, egui::Button::new("Bajar capa"))
-                        .on_hover_text("Bajar la capa")
+                        .add_enabled(layer_index > 0, egui::Button::new("Move layer down"))
+                        .on_hover_text("Move the layer down")
                         .clicked()
                     {
                         self.project.begin_edit(&mut self.history);
@@ -4229,11 +4301,11 @@ impl eframe::App for PixelEditorApp {
                         }
                     }
                     ui.separator();
-                    ui.label(egui::RichText::new("Fotograma").small().strong());
+                    ui.label(egui::RichText::new("Frame").small().strong());
                     let frame_index = self.project.current_frame;
                     if ui
-                        .add_enabled(frame_index > 0, egui::Button::new("Mover antes"))
-                        .on_hover_text("Mover antes")
+                        .add_enabled(frame_index > 0, egui::Button::new("Move earlier"))
+                        .on_hover_text("Move earlier")
                         .clicked()
                         && self
                             .project
@@ -4244,9 +4316,9 @@ impl eframe::App for PixelEditorApp {
                     if ui
                         .add_enabled(
                             frame_index + 1 < self.project.frames.len(),
-                            egui::Button::new("Mover después"),
+                            egui::Button::new("Move later"),
                         )
-                        .on_hover_text("Mover después")
+                        .on_hover_text("Move later")
                         .clicked()
                         && self
                             .project
@@ -4260,7 +4332,7 @@ impl eframe::App for PixelEditorApp {
                             frame_index > 0
                                 && self.project.frames[frame_index].link_group
                                     != self.project.frames[frame_index - 1].link_group,
-                            egui::Button::new("Vincular al anterior"),
+                            egui::Button::new("Link to previous"),
                         )
                         .clicked()
                     {
@@ -4272,14 +4344,14 @@ impl eframe::App for PixelEditorApp {
                         }
                     }
                     if ui
-                        .add_enabled(is_linked, egui::Button::new("Desvincular"))
+                        .add_enabled(is_linked, egui::Button::new("Unlink"))
                         .clicked()
                         && self.project.unlink_frame(frame_index, &mut self.history)
                     {
                         self.mark_changed();
                     }
                     if is_linked {
-                        ui.label("Imagen vinculada");
+                        ui.label("Linked image");
                     }
                 });
                 ui.separator();
@@ -4294,7 +4366,7 @@ impl eframe::App for PixelEditorApp {
                                 ui.add_sized(
                                     Vec2::new(160.0, TIMELINE_ROW_HEIGHT),
                                     egui::Label::new(
-                                        egui::RichText::new("CAPAS / FOTOGRAMAS")
+                                        egui::RichText::new("LAYERS / FRAMES")
                                             .small()
                                             .strong()
                                             .weak(),
@@ -4315,9 +4387,9 @@ impl eframe::App for PixelEditorApp {
                                             .sense(Sense::click_and_drag()),
                                         )
                                         .on_hover_text(if linked {
-                                            "Fotograma con imagen vinculada · Arrastra para reordenar"
+                                            "Frame with linked image · Drag to reorder"
                                         } else {
-                                            "Fotograma independiente · Arrastra para reordenar"
+                                            "Independent frame · Drag to reorder"
                                         });
                                     frame_rects.push(frame_response.rect);
                                     if frame_response.drag_started() {
@@ -4340,9 +4412,9 @@ impl eframe::App for PixelEditorApp {
                                                 pixelpro_ui::UiIcon::EyeClosed
                                             },
                                             if visible {
-                                                "Ocultar capa"
+                                                "Hide layer"
                                             } else {
-                                                "Mostrar capa"
+                                                "Show layer"
                                             },
                                             Vec2::new(25.0, 25.0),
                                         ) {
@@ -4394,7 +4466,7 @@ impl eframe::App for PixelEditorApp {
                                                                 ))
                                                                 .min_size(edit_size)
                                                                 .vertical_align(egui::Align::Center)
-                                                                .hint_text("Nombre de capa"),
+                                                                .hint_text("Layer name"),
                                                             )
                                                         },
                                                     );
@@ -4463,7 +4535,7 @@ impl eframe::App for PixelEditorApp {
                                         );
                                         if cel_response
                                             .on_hover_text(format!(
-                                                "Capa {} · Fotograma {}",
+                                                "Layer {} · Frame {}",
                                                 layer_index + 1,
                                                 frame_index + 1
                                             ))
@@ -4572,7 +4644,7 @@ impl eframe::App for PixelEditorApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             egui::RichText::new(format!(
-                                "{} × {} px   ·   Capa {}   ·   Fotograma {}/{}",
+                                "{} × {} px   ·   Layer {}   ·   Frame {}/{}",
                                 self.project.width,
                                 self.project.height,
                                 self.project.current_layer + 1,
@@ -4592,7 +4664,13 @@ impl eframe::App for PixelEditorApp {
                     .fill(Color32::from_rgb(31, 32, 38))
                     .inner_margin(egui::Margin::same(12)),
             )
-            .show(ctx, |ui| self.canvas_ui(ui, ctx));
+            .show(ctx, |ui| {
+                self.canvas_ui(ui, ctx);
+                #[cfg(not(target_arch = "wasm32"))]
+                if !ctx.input(|input| input.viewport().maximized.unwrap_or(false)) {
+                    let _ = native_window_resize_handles(ui, ctx);
+                }
+            });
 
         self.settings_window(ctx);
         let remember_tool_settings_per_document =
@@ -4626,14 +4704,14 @@ fn play_wave(path: &str) -> Result<(), String> {
             )
         };
         if success == 0 {
-            return Err("Windows no pudo abrir el archivo WAV.".to_owned());
+            return Err("Windows could not open the WAV file.".to_owned());
         }
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = path;
-        Err("La reproducción WAV está disponible en Windows.".to_owned())
+        Err("WAV playback is available on Windows.".to_owned())
     }
 }
 
@@ -4651,14 +4729,14 @@ fn play_wave_data(data: &[u8]) -> Result<(), String> {
             )
         };
         if success == 0 {
-            return Err("Windows no pudo reproducir el WAV incrustado.".to_owned());
+            return Err("Windows could not play the embedded WAV.".to_owned());
         }
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = data;
-        Err("La reproducción WAV está disponible en Windows.".to_owned())
+        Err("WAV playback is available on Windows.".to_owned())
     }
 }
 
@@ -4840,7 +4918,7 @@ fn main() -> eframe::Result<()> {
             &usvg::Options::default(),
             &usvg::Resolvers::default(),
         )
-        .expect("Error al parsear el SVG del icono");
+        .expect("Failed to parse the icon SVG");
 
         let size = 64;
         let mut pixmap = tiny_skia::Pixmap::new(size, size).unwrap();
@@ -4869,7 +4947,7 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("PixelPro · Editor de pixel art")
+            .with_title("PixelPro · Pixel art editor")
             .with_icon(pixelpro_native_icon())
             .with_decorations(false)
             .with_inner_size([1440.0, 920.0])
@@ -4893,14 +4971,14 @@ fn main() {
 
     wasm_bindgen_futures::spawn_local(async {
         let document = web_sys::window()
-            .expect("No hay una ventana del navegador")
+            .expect("No browser window")
             .document()
-            .expect("No hay un documento HTML");
+            .expect("No HTML document");
         let canvas = document
             .get_element_by_id("the_canvas_id")
-            .expect("Falta el elemento canvas con id the_canvas_id")
+            .expect("Missing canvas element with id the_canvas_id")
             .dyn_into::<web_sys::HtmlCanvasElement>()
-            .expect("the_canvas_id no es un canvas");
+            .expect("the_canvas_id is not a canvas");
         eframe::WebRunner::new()
             .start(
                 canvas,
@@ -4908,7 +4986,7 @@ fn main() {
                 Box::new(|_creation_context| Ok(Box::<PixelEditorApp>::default())),
             )
             .await
-            .expect("No se pudo iniciar PixelPro en el navegador");
+            .expect("Could not start PixelPro in the browser");
     });
 }
 
@@ -4924,35 +5002,35 @@ fn download_browser_file(filename: &str, mime_type: &str, bytes: &[u8]) -> Resul
         |error| {
             error
                 .as_string()
-                .unwrap_or_else(|| "No se pudo crear el archivo.".to_owned())
+                .unwrap_or_else(|| "Could not create the file.".to_owned())
         },
     )?;
     let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(|error| {
         error
             .as_string()
-            .unwrap_or_else(|| "No se pudo crear la descarga.".to_owned())
+            .unwrap_or_else(|| "Could not create the download.".to_owned())
     })?;
     let document = web_sys::window()
         .and_then(|window| window.document())
-        .ok_or_else(|| "No hay un documento HTML.".to_owned())?;
+        .ok_or_else(|| "No HTML document.".to_owned())?;
     let anchor = document
         .create_element("a")
         .map_err(|error| {
             error
                 .as_string()
-                .unwrap_or_else(|| "No se pudo crear la descarga.".to_owned())
+                .unwrap_or_else(|| "Could not create the download.".to_owned())
         })?
         .dyn_into::<web_sys::HtmlAnchorElement>()
-        .map_err(|_| "No se pudo preparar la descarga.".to_owned())?;
+        .map_err(|_| "Could not prepare the download.".to_owned())?;
     anchor.set_href(&url);
     anchor.set_download(filename);
     let root = document
         .document_element()
-        .ok_or_else(|| "No se encontró el elemento HTML raíz.".to_owned())?;
+        .ok_or_else(|| "Could not find the root HTML element.".to_owned())?;
     root.append_child(&anchor).map_err(|error| {
         error
             .as_string()
-            .unwrap_or_else(|| "No se pudo iniciar la descarga.".to_owned())
+            .unwrap_or_else(|| "Could not start the download.".to_owned())
     })?;
     anchor.click();
     let _ = root.remove_child(&anchor);

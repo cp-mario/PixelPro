@@ -329,7 +329,7 @@ pub fn layer_button(ui: &mut egui::Ui, selected: bool, name: &str, size: Vec2) -
         color,
     );
     response.on_hover_text(format!(
-        "{name} · Doble clic para renombrar · arrastra para reordenar"
+        "{name} · Double-click to rename · drag to reorder"
     ))
 }
 
@@ -386,17 +386,17 @@ fn truncate_text_to_width(
 
 fn tool_icon(label: &str) -> Option<UiIcon> {
     match label {
-        "Selección" => Some(UiIcon::ToolSelect),
-        "Lápiz" => Some(UiIcon::ToolPencil),
-        "Borrador" => Some(UiIcon::ToolEraser),
-        "Relleno" => Some(UiIcon::ToolFill),
-        "Cuentagotas" => Some(UiIcon::ToolPicker),
-        "Línea" => Some(UiIcon::ToolLine),
-        "Rectángulo" => Some(UiIcon::ToolRectangle),
-        "Rectángulo relleno" => Some(UiIcon::ToolFilledRectangle),
-        "Elipse" => Some(UiIcon::ToolEllipse),
-        "Círculo relleno" => Some(UiIcon::ToolFilledEllipse),
-        "Mano" => Some(UiIcon::ToolHand),
+        "Select" => Some(UiIcon::ToolSelect),
+        "Pencil" => Some(UiIcon::ToolPencil),
+        "Eraser" => Some(UiIcon::ToolEraser),
+        "Fill" => Some(UiIcon::ToolFill),
+        "Color picker" => Some(UiIcon::ToolPicker),
+        "Line" => Some(UiIcon::ToolLine),
+        "Rectangle" => Some(UiIcon::ToolRectangle),
+        "Filled rectangle" => Some(UiIcon::ToolFilledRectangle),
+        "Ellipse" => Some(UiIcon::ToolEllipse),
+        "Filled ellipse" => Some(UiIcon::ToolFilledEllipse),
+        "Hand" => Some(UiIcon::ToolHand),
         _ => None,
     }
 }
@@ -449,7 +449,7 @@ impl ColorSpace {
         match self {
             Self::Rgba => "RGBA",
             Self::Hsv => "HSV",
-            Self::Linear => "Lineal",
+            Self::Linear => "Linear",
             Self::Oklch => "OKLCH",
         }
     }
@@ -540,7 +540,7 @@ pub fn color_picker(
         data.insert_temp(state_id, state);
         data.insert_temp(open_id, open);
     });
-    response.on_hover_text(format!("Color {} · clic para editar", color_to_hex(*color)));
+    response.on_hover_text(format!("Color {} · click to edit", color_to_hex(*color)));
     changed
 }
 
@@ -573,16 +573,16 @@ fn color_picker_contents(
     let mut changed = false;
     let mut color_value_changed = false;
     ui.horizontal(|ui| {
-        ui.label("Vista previa");
+        ui.label("Preview");
         ui.add_sized(Vec2::new(38.0, 24.0), egui::Button::new("").fill(*color));
-        ui.label("Espacio");
+        ui.label("Space");
         egui::ComboBox::from_id_salt(picker_id.with("space"))
             .width(72.0)
             .selected_text(state.space.label())
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut state.space, ColorSpace::Rgba, "RGBA");
                 ui.selectable_value(&mut state.space, ColorSpace::Hsv, "HSV");
-                ui.selectable_value(&mut state.space, ColorSpace::Linear, "Lineal");
+                ui.selectable_value(&mut state.space, ColorSpace::Linear, "Linear");
                 ui.selectable_value(&mut state.space, ColorSpace::Oklch, "OKLCH");
             });
     });
@@ -667,7 +667,7 @@ fn color_picker_contents(
             egui::TextEdit::singleline(&mut state.hex)
                 .id(picker_id.with("hex-field"))
                 .desired_width(125.0)
-                .hint_text("RRGGBB o RRGGBBAA"),
+                .hint_text("RRGGBB or RRGGBBAA"),
         );
         if response.changed() {
             state.hex_dirty = true;

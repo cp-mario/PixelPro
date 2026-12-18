@@ -11,9 +11,9 @@ impl PixelEditorApp {
             match pixelpro_formats::save_project(&self.project, Path::new(&self.project_path)) {
                 Ok(()) => {
                     self.dirty = false;
-                    self.status = format!("Proyecto guardado: {}", self.project_path);
+                    self.status = format!("Project saved: {}", self.project_path);
                 }
-                Err(error) => self.status = format!("Error al guardar: {error}"),
+                Err(error) => self.status = format!("Save failed: {error}"),
             }
         }
 
@@ -29,9 +29,9 @@ impl PixelEditorApp {
             }) {
                 Ok(()) => {
                     self.dirty = false;
-                    self.status = format!("Proyecto descargado: {filename}");
+                    self.status = format!("Project downloaded: {filename}");
                 }
-                Err(error) => self.status = format!("Error al descargar: {error}"),
+                Err(error) => self.status = format!("Download failed: {error}"),
             }
         }
     }
@@ -40,7 +40,7 @@ impl PixelEditorApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Proyecto PixelPro", &["ppr"])
+                .add_filter("PixelPro project", &["ppr"])
                 .set_file_name("pixelpro.ppr")
                 .save_file()
             {
@@ -62,16 +62,16 @@ impl PixelEditorApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Proyecto PixelPro", &["ppr"])
+                .add_filter("PixelPro project", &["ppr"])
                 .pick_file()
             {
                 match pixelpro_formats::load_project(&path) {
                     Ok(project) => self.open_document_tab(
                         project,
                         path.to_string_lossy().into_owned(),
-                        format!("Proyecto abierto: {}", path.display()),
+                        format!("Project opened: {}", path.display()),
                     ),
-                    Err(error) => self.status = format!("Error al abrir: {error}"),
+                    Err(error) => self.status = format!("Could not open: {error}"),
                 }
             }
         }
@@ -84,15 +84,15 @@ impl PixelEditorApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Proyecto PixelPro", &["ppr"])
+                .add_filter("PixelPro project", &["ppr"])
                 .set_file_name("pixelpro.ppr")
                 .save_file()
             {
                 match pixelpro_formats::save_project(&self.project, &path) {
                     Ok(()) => {
-                        self.status = format!("Proyecto completo exportado: {}", path.display())
+                        self.status = format!("Full project exported: {}", path.display())
                     }
-                    Err(error) => self.status = format!("Error al exportar proyecto: {error}"),
+                    Err(error) => self.status = format!("Project export failed: {error}"),
                 }
             }
         }
@@ -109,7 +109,7 @@ impl PixelEditorApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Imagen PNG", &["png"])
+                .add_filter("PNG image", &["png"])
                 .pick_file()
             {
                 self.import_path = path.to_string_lossy().into_owned();
@@ -125,7 +125,7 @@ impl PixelEditorApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Imagen PNG", &["png"])
+                .add_filter("PNG image", &["png"])
                 .set_file_name("pixelpro.png")
                 .save_file()
             {
@@ -146,8 +146,8 @@ impl PixelEditorApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Animación GIF", &["gif"])
-                .set_file_name("animacion.gif")
+                .add_filter("GIF animation", &["gif"])
+                .set_file_name("animation.gif")
                 .save_file()
             {
                 self.gif_path = path.to_string_lossy().into_owned();
@@ -157,7 +157,7 @@ impl PixelEditorApp {
 
         #[cfg(target_arch = "wasm32")]
         self.export_browser_file(
-            "animacion.gif",
+            "animation.gif",
             "image/gif",
             pixelpro_formats::export_gif_to_bytes(&self.project),
         );
@@ -167,7 +167,7 @@ impl PixelEditorApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(path) = rfd::FileDialog::new()
-                .add_filter("Imagen PNG", &["png"])
+                .add_filter("PNG image", &["png"])
                 .set_file_name("spritesheet.png")
                 .save_file()
             {
@@ -191,8 +191,8 @@ impl PixelEditorApp {
             self.project.current_frame,
             Path::new(&self.export_path),
         ) {
-            Ok(()) => self.status = format!("PNG exportado: {}", self.export_path),
-            Err(error) => self.status = format!("Error al exportar: {error}"),
+            Ok(()) => self.status = format!("PNG exported: {}", self.export_path),
+            Err(error) => self.status = format!("Export failed: {error}"),
         }
     }
 
@@ -203,9 +203,9 @@ impl PixelEditorApp {
                 self.project.begin_edit(&mut self.history);
                 self.project.paste_pixels(0, 0, &image);
                 self.mark_changed();
-                self.status = format!("Imagen importada en la capa activa: {}", self.import_path);
+                self.status = format!("Image imported into the active layer: {}", self.import_path);
             }
-            Err(error) => self.status = format!("Error al importar: {error}"),
+            Err(error) => self.status = format!("Import failed: {error}"),
         }
     }
 
@@ -226,7 +226,7 @@ impl PixelEditorApp {
                 play_wave_data(self.audio_playback_buffer.as_deref().unwrap())
             };
             if let Err(error) = result {
-                self.status = format!("No se pudo reproducir {name}: {error}");
+                self.status = format!("Could not play {name}: {error}");
             }
         }
     }
@@ -243,16 +243,16 @@ impl PixelEditorApp {
             Path::new(&self.spritesheet_path),
             4,
         ) {
-            Ok(()) => self.status = format!("Spritesheet exportado: {}", self.spritesheet_path),
-            Err(error) => self.status = format!("Error al exportar spritesheet: {error}"),
+            Ok(()) => self.status = format!("Spritesheet exported: {}", self.spritesheet_path),
+            Err(error) => self.status = format!("Spritesheet export failed: {error}"),
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn export_gif(&mut self) {
         match pixelpro_formats::export_gif(&self.project, Path::new(&self.gif_path)) {
-            Ok(()) => self.status = format!("GIF exportado: {}", self.gif_path),
-            Err(error) => self.status = format!("Error al exportar GIF: {error}"),
+            Ok(()) => self.status = format!("GIF exported: {}", self.gif_path),
+            Err(error) => self.status = format!("GIF export failed: {error}"),
         }
     }
 }

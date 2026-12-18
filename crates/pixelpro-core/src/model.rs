@@ -77,7 +77,7 @@ pub struct PixelBuffer {
 impl PixelBuffer {
     pub fn new(width: usize, height: usize, pixels: Vec<Rgba>) -> Result<Self, String> {
         if width == 0 || height == 0 || width.checked_mul(height) != Some(pixels.len()) {
-            return Err("Las dimensiones y los píxeles de la imagen no coinciden.".to_owned());
+            return Err("The image dimensions and pixels do not match.".to_owned());
         }
         Ok(Self {
             width,
@@ -203,7 +203,7 @@ impl PixelData {
         &self
             .base
             .as_ref()
-            .expect("la cel conserva los bloques base")[start..end]
+            .expect("the cel keeps the base blocks")[start..end]
     }
 
     fn chunk_mut(&mut self, chunk_index: usize) -> &mut Vec<Rgba> {
@@ -213,7 +213,7 @@ impl PixelData {
             let copied = self
                 .base
                 .as_ref()
-                .expect("la cel conserva los bloques base")[start..end]
+                .expect("the cel keeps the base blocks")[start..end]
                 .to_vec();
             self.chunks[chunk_index] = Some(Arc::new(copied));
             self.unmaterialized_chunks -= 1;
@@ -224,7 +224,7 @@ impl PixelData {
         Arc::make_mut(
             self.chunks[chunk_index]
                 .as_mut()
-                .expect("el bloque se acaba de crear"),
+                .expect("the block was just created"),
         )
     }
 }
@@ -233,7 +233,7 @@ impl Index<usize> for PixelData {
     type Output = Rgba;
 
     fn index(&self, index: usize) -> &Self::Output {
-        assert!(index < self.len, "índice de píxel fuera de rango");
+        assert!(index < self.len, "pixel index out of range");
         let chunk_index = index / CEL_PIXEL_CHUNK_SIZE;
         let chunk_offset = index % CEL_PIXEL_CHUNK_SIZE;
         &self.chunk_slice(chunk_index, &self.chunks[chunk_index])[chunk_offset]
@@ -242,7 +242,7 @@ impl Index<usize> for PixelData {
 
 impl IndexMut<usize> for PixelData {
     fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        assert!(index < self.len, "índice de píxel fuera de rango");
+        assert!(index < self.len, "pixel index out of range");
         let chunk_index = index / CEL_PIXEL_CHUNK_SIZE;
         let chunk_offset = index % CEL_PIXEL_CHUNK_SIZE;
         &mut self.chunk_mut(chunk_index)[chunk_offset]
