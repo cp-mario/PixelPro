@@ -1,0 +1,82 @@
+name: Release web
+
+# Build the web version and attach it to the GitHub Release.
+on:
+  release:
+    types: [published]
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: release-web
+  cancel-in-progress: true
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+
+      - name: Install Trunk
+        run: cargo binstall -y trunk@0.22.2
+
+      - name: Build the web version
+        run: trunk build --release --public-url="./"
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Disable Jekyll
+        run: touch dist/.nojekyll
+
+      - name: Pack the web files
+        run: |
+          cd dist
+          zip -r ../pixel-pro-web.zip .
+
+      - name: Upload to Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixel-pro-web
+          path: pixel-pro-web.zip
+
+      - name: Attach to the release
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: pixel-pro-web.zip
+          fail_on_unmatched_files: true
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy-pages:
+    needs: build-web
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -759,6 +759,40 @@ fn closing_an_unsaved_document_requests_confirmation() {
 }
 
 #[test]
+fn closing_the_app_requests_confirmation_for_any_unsaved_change() {
+    let mut app = PixelEditorApp::default();
+    app.mark_changed();
+
+    app.request_close_app();
+
+    assert!(app.close_confirmation_for_app);
+    assert_eq!(app.pending_close_document, Some(0));
+    assert!(!app.app_close_allowed);
+
+    let mut clean = PixelEditorApp::default();
+    clean.request_close_app();
+    assert!(!clean.close_confirmation_for_app);
+    assert_eq!(clean.pending_close_document, None);
+}
+
+#[test]
+fn closing_the_app_detects_unsaved_changes_in_inactive_tabs() {
+    let mut app = PixelEditorApp::default();
+    app.mark_changed();
+    app.open_document_tab(
+        PixelProject::new(16, 8).unwrap(),
+        String::new(),
+        "Nuevo dibujo".to_owned(),
+    );
+    assert!(!app.dirty);
+
+    app.request_close_app();
+
+    assert!(app.close_confirmation_for_app);
+    assert_eq!(app.unsaved_document_indices(), vec![0]);
+}
+
+#[test]
 fn reordering_tabs_keeps_the_active_document_and_order() {
     let mut app = PixelEditorApp::default();
     app.project.name = "A".to_owned();

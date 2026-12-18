@@ -1632,6 +1632,12 @@ struct PixelEditorApp {
     show_new_canvas_dialog: bool,
     show_resize_canvas_dialog: bool,
     pending_close_document: Option<usize>,
+    close_confirmation_for_app: bool,
+    app_close_allowed: bool,
+    #[cfg(target_arch = "wasm32")]
+    unload_listener: Option<eframe::wasm_bindgen::JsValue>,
+    #[cfg(target_arch = "wasm32")]
+    close_requested_by_app: bool,
     dragging_document: Option<usize>,
     drag_start_position: Option<Pos2>,
     drag_pointer_offset_x: f32,
@@ -1721,6 +1727,12 @@ impl Default for PixelEditorApp {
             show_new_canvas_dialog: false,
             show_resize_canvas_dialog: false,
             pending_close_document: None,
+            close_confirmation_for_app: false,
+            app_close_allowed: false,
+            #[cfg(target_arch = "wasm32")]
+            unload_listener: None,
+            #[cfg(target_arch = "wasm32")]
+            close_requested_by_app: false,
             dragging_document: None,
             drag_start_position: None,
             drag_pointer_offset_x: 0.0,
@@ -2167,36 +2179,157 @@ impl PixelEditorApp {
         }
     }
 
+    fn has_unsaved_changes(&self) -> bool {
+        self.dirty || self.documents.iter().any(|document| document.dirty)
+    }
+
+    fn unsaved_document_indices(&self) -> Vec<usize> {
+        self.documents
+            .iter()
+            .enumerate()
+            .filter_map(|(index, document)| {
+                let dirty = if index == self.active_document {
+                    self.dirty
+                } else {
+                    document.dirty
+                };
+                dirty.then_some(index)
+            })
+            .collect()
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn request_close_app(&mut self) {
+        if self.pending_close_document.is_some() || !self.has_unsaved_changes() {
+            return;
+        }
+        if self.rename_target.is_some() {
+            self.finish_rename(false);
+        }
+        self.close_confirmation_for_app = true;
+        self.pending_close_document = Some(self.active_document);
+    }
+
+    fn save_document_and_continue(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+        close_for_app: bool,
+    ) {
+        if close_for_app {
+            self.save_all_documents(ctx);
+            if !self.has_unsaved_changes() {
+                self.finish_app_close(ctx);
+            }
+        } else {
+            if index != self.active_document {
+                self.switch_document(index);
+            }
+            self.save_project(ctx);
+            if !self.dirty {
+                self.close_document(index);
+            }
+        }
+    }
+
+    fn finish_app_close(&mut self, ctx: &egui::Context) {
+        self.close_confirmation_for_app = false;
+        self.pending_close_document = None;
+        self.app_close_allowed = true;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ctx;
+            self.set_browser_unload_guard(false);
+            self.close_requested_by_app = true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn save_all_documents(&mut self, ctx: &egui::Context) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let active = self.active_document;
+            for index in self.unsaved_document_indices() {
+                if index != self.active_document {
+                    self.switch_document(index);
+                }
+                self.save_project(ctx);
+            }
+            for index in self.unsaved_document_indices() {
+                if index != self.active_document {
+                    self.switch_document(index);
+                }
+                self.save_project_as(ctx);
+            }
+            if self.active_document != active {
+                self.switch_document(active);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let indices = self.unsaved_document_indices();
+            if let Some(&first) = indices.first() {
+                if first != self.active_document {
+                    self.switch_document(first);
+                }
+                self.save_project(ctx);
+            }
+        }
+    }
+
     fn close_confirmation_dialog(&mut self, ctx: &egui::Context) {
         let Some(index) = self.pending_close_document else {
             return;
         };
+        let close_for_app = self.close_confirmation_for_app;
         if index >= self.documents.len() {
             self.pending_close_document = None;
+            self.close_confirmation_for_app = false;
             return;
         }
 
-        let name = if index == self.active_document {
-            &self.project.name
+        let title = if close_for_app {
+            "Cambios sin guardar".to_owned()
         } else {
-            &self.documents[index].project.name
+            self.document_name(index).to_owned()
+        };
+        let message = if close_for_app {
+            let unsaved = self.unsaved_document_indices().len();
+            if unsaved == 1 {
+                format!("{} tiene cambios sin guardar.", self.document_name(index))
+            } else {
+                format!("Hay {unsaved} dibujos con cambios sin guardar.")
+            }
+        } else {
+            format!("{} tiene cambios sin guardar.", title)
         };
         let mut open = true;
         let mut save_and_close = false;
         let mut discard_and_close = false;
         let mut cancel = false;
-        egui::Window::new("Cambios sin guardar")
+        egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(format!("{name} tiene cambios sin guardar."));
+                ui.label(message);
                 ui.horizontal(|ui| {
-                    if ui.button("Guardar y cerrar").clicked() {
+                    let save_label = if close_for_app {
+                        "Guardar y salir"
+                    } else {
+                        "Guardar y cerrar"
+                    };
+                    if ui.button(save_label).clicked() {
                         save_and_close = true;
                     }
-                    if ui.button("Cerrar sin guardar").clicked() {
+                    let discard_label = if close_for_app {
+                        "Salir sin guardar"
+                    } else {
+                        "Cerrar sin guardar"
+                    };
+                    if ui.button(discard_label).clicked() {
                         discard_and_close = true;
                     }
                 });
@@ -2207,19 +2340,32 @@ impl PixelEditorApp {
 
         if cancel {
             open = false;
+            self.pending_close_document = None;
+            self.close_confirmation_for_app = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         if save_and_close {
-            if index != self.active_document {
-                self.switch_document(index);
-            }
-            self.save_project(ctx);
-            if !self.dirty {
+            self.save_document_and_continue(ctx, index, close_for_app);
+        } else if discard_and_close {
+            if close_for_app {
+                self.finish_app_close(ctx);
+            } else {
                 self.close_document(index);
             }
-        } else if discard_and_close {
-            self.close_document(index);
         } else if !open {
             self.pending_close_document = None;
+            self.close_confirmation_for_app = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+    }
+
+    fn document_name(&self, index: usize) -> &str {
+        if index == self.active_document {
+            &self.project.name
+        } else {
+            &self.documents[index].project.name
         }
     }
 
@@ -2718,6 +2864,32 @@ impl eframe::App for PixelEditorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_arch = "wasm32")]
         self.process_browser_files();
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.has_unsaved_changes() && !self.app_close_allowed {
+                self.ensure_browser_unload_guard();
+            } else {
+                self.set_browser_unload_guard(false);
+            }
+            if ctx.input(|input| input.viewport().close_requested()) && self.app_close_allowed {
+                self.finish_browser_close();
+                return;
+            }
+            if self.close_requested_by_app {
+                self.close_requested_by_app = false;
+                self.finish_browser_close();
+                return;
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if ctx.input(|input| input.viewport().close_requested()) && !self.app_close_allowed {
+            self.request_close_app();
+            if self.pending_close_document.is_none() {
+                self.app_close_allowed = true;
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
         self.consume_onion_settings_changed();
         let settings = self.settings_snapshot();
         if self.playing {
@@ -3050,7 +3222,12 @@ impl eframe::App for PixelEditorApp {
                                 if native_window_control_button(ui, NativeWindowControl::Close)
                                     .clicked()
                                 {
-                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                    if self.has_unsaved_changes() {
+                                        self.request_close_app();
+                                    } else {
+                                        self.app_close_allowed = true;
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                    }
                                 }
                                 let maximized =
                                     ctx.input(|input| input.viewport().maximized.unwrap_or(false));

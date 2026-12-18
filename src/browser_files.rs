@@ -1,4 +1,51 @@
 use super::*;
+#[cfg(target_arch = "wasm32")]
+use eframe::wasm_bindgen::JsCast as _;
+
+#[cfg(target_arch = "wasm32")]
+impl PixelEditorApp {
+    pub(super) fn ensure_browser_unload_guard(&mut self) {
+        if self.unload_listener.is_some() {
+            return;
+        }
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let callback_obj =
+            eframe::wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::BeforeUnloadEvent)>::new(
+                |event: web_sys::BeforeUnloadEvent| {
+                    event.prevent_default();
+                    event.set_return_value("");
+                },
+            );
+        let callback: &js_sys::Function = callback_obj.as_ref().unchecked_ref();
+        if window
+            .add_event_listener_with_callback("beforeunload", callback)
+            .is_err()
+        {
+            return;
+        }
+        self.unload_listener = Some(callback_obj.into_js_value());
+    }
+
+    pub(super) fn set_browser_unload_guard(&mut self, enabled: bool) {
+        if let Some(window) = web_sys::window() {
+            if enabled {
+                self.ensure_browser_unload_guard();
+            } else if let Some(listener) = self.unload_listener.take() {
+                let callback: &js_sys::Function = listener.unchecked_ref();
+                let _ = window.remove_event_listener_with_callback("beforeunload", callback);
+            }
+        }
+    }
+
+    pub(super) fn finish_browser_close(&mut self) {
+        self.set_browser_unload_guard(false);
+        if let Some(window) = web_sys::window() {
+            let _ = window.close();
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum BrowserFileAction {
